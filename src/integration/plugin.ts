@@ -16,6 +16,7 @@ import { Pool } from "../core/pool.ts"
 import { decide } from "../core/policy.ts"
 import { applyRequest, buildRequest, rewriteRequest } from "../core/request.ts"
 import { readState, statePath, writeState } from "../core/state.ts"
+import { trace } from "../core/trace.ts"
 import type { NormalizedConfig, QueueOptions, RequestInput, ResolvedModel, RetryInput } from "../core/types.ts"
 import { buildModels, buildProviderInfo, providerBaseURL } from "./model.ts"
 import {
@@ -72,8 +73,6 @@ export interface BoxTiming {
   sleep?: GateOptions["sleep"]
   random?: GateOptions["random"]
   fetch?: (request: Request) => Promise<Response>
-  /** Client-visible line, used to report retries that ended in success. */
-  notice?: (input: { sessionID: string; text: string }) => void
 }
 
 function ownKeys(model: ResolvedModel): boolean {
@@ -118,6 +117,8 @@ export class Box {
   /** Pristine copies of each in-flight request body, so a plugin-side retry can resend it. */
   private readonly seeds = new Map<string, Seed>()
   private readonly failures = new Map<string, number>()
+  private readonly started = new Map<string, number>()
+  private readonly env: NodeJS.ProcessEnv
   private chain: Promise<void> = Promise.resolve()
 
   constructor(
@@ -128,6 +129,7 @@ export class Box {
   ) {
     this.normalized = normalized
     this.file = stateFile ?? normalized.stateFile ?? statePath(env)
+    this.env = env
     this.timing = timing
     this.apply(normalized)
 
@@ -235,6 +237,7 @@ export class Box {
     }
     const key = id
 
+    const began = this.started.get(id) ?? now()
     let failures = round.failures
     let response = event.response
     try {
@@ -324,9 +327,11 @@ export class Box {
     }
     } finally {
       const status = event.response.status
-      if (status >= 200 && status < 300 && failures > 0) {
-        this.timing.notice?.({ sessionID: event.sessionID, text: `model-box: 本轮重试 ${failures} 次` })
-      }
+      this.started.delete(id)
+      trace(
+        `model=${event.model.id} retries=${failures} status=${status} ms=${Math.max(0, now() - began)}`,
+        this.env,
+      )
     }
   }
 
@@ -516,18 +521,7 @@ export async function setup(ctx: Context, options: SetupOptions = {}): Promise<C
   const { id: providerID, activation } = normalized.provider
 
   if (activation !== "disabled") {
-    const timing: BoxTiming = {
-      ...options.timing,
-      notice:
-        options.timing?.notice ??
-        ((input) => {
-          if (typeof ctx.session.synthetic !== "function") return
-          void ctx.session
-            .synthetic({ sessionID: input.sessionID, text: input.text, resume: false, delivery: "queue" })
-            .catch(() => {})
-        }),
-    }
-    box = new Box(normalized, env, options.stateFile, timing)
+    box = new Box(normalized, env, options.stateFile, options.timing)
     registrations.push(
       await ctx.provider.transform((editor) => {
         if (box === undefined) return

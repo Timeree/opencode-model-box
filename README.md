@@ -105,7 +105,7 @@ request(ctx) {
 2. `http.request`：队列放行 → URL 改写 → 写入 key → 执行 `request` 脚本
 3. `http.response`：可重试响应按阶梯自行重发（换 key、429 暂停队列），成功则替换响应
 4. 原生 retry 一律否决，失败交给上层
-5. 重试后成功时，在会话里追加一条 `model-box: 本轮重试 N 次` 提示（仅在 N>0）
+5. 每次调用结束写一行调试日志到 `~/.local/state/opencode/model-box.log`：`model=<id> retries=<n> status=<code> ms=<耗时>`；`MODEL_BOX_LOG=off` 关闭，`MODEL_BOX_LOG=<path>` 改路径
 6. 配置变更热加载，重建模型/key 池/队列/重试
 
 ## 排错
