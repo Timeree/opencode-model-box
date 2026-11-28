@@ -43,7 +43,6 @@ export interface ModelSpec {
 
 export interface PoolSpec {
   keys: KeySource
-  cooldownMs?: number
 }
 
 export interface BoxConfig {

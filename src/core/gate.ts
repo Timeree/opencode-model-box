@@ -5,6 +5,8 @@ export const QUEUE = {
   order: "fifo",
 } as const
 
+const HOLD_MS = 10 * 60_000
+
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>
 export type GateOrder = "fifo" | "random"
 
@@ -14,6 +16,7 @@ export interface GateOptions {
   pauseMs?: number
   intervalMs?: number
   order?: GateOrder
+  holdMs?: number
   now?: () => number
   sleep?: Sleep
   random?: () => number
@@ -23,6 +26,7 @@ export interface GateView {
   pending: number
   pausedMs: number
   nextReleaseMs: number
+  active: number
 }
 
 interface Waiter {
@@ -69,8 +73,8 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * Per-model release gate. A reservation is taken on arrival; releases are spaced by `intervalMs`
- * and a 429 `pause()` shifts both the pause window and the next release. `order: "random"` picks
+ * Per-model gate: one request in flight at a time, released by `release()` when the call is over.
+ * Releases are spaced by `intervalMs`; `pause()` (429) shifts the whole line. `order: "random"` picks
  * a survivor per release instead of the arrival head.
  */
 export class Gate {
@@ -79,6 +83,7 @@ export class Gate {
   readonly pauseMs: number
   readonly intervalMs: number
   readonly order: GateOrder
+  readonly holdMs: number
 
   private readonly queue: Waiter[] = []
   private readonly now: () => number
@@ -87,6 +92,8 @@ export class Gate {
   private readonly stop = new AbortController()
   private nextRelease = 0
   private pausedUntil = 0
+  private busy = false
+  private hold?: ReturnType<typeof setTimeout>
   private serving = false
   private scheduled = false
   private closed = false
@@ -97,6 +104,7 @@ export class Gate {
     this.pauseMs = options.pauseMs ?? QUEUE.pauseMs
     this.intervalMs = options.intervalMs ?? QUEUE.intervalMs
     this.order = options.order ?? QUEUE.order
+    this.holdMs = options.holdMs ?? HOLD_MS
     this.now = options.now ?? Date.now
     this.sleep = options.sleep ?? sleep
     this.random = options.random ?? Math.random
@@ -105,9 +113,7 @@ export class Gate {
   acquire(signal?: AbortSignal): Promise<number> {
     if (this.closed) return Promise.reject(new Error(`model-box: gate for "${this.modelID}" closed`))
     if (signal?.aborted === true) return Promise.reject(abortReason(signal))
-    if (this.queue.length >= this.limit) {
-      return Promise.reject(new QueueFullError(this.modelID, this.limit))
-    }
+    if (this.queue.length >= this.limit) return Promise.reject(new QueueFullError(this.modelID, this.limit))
 
     return new Promise<number>((resolve, reject) => {
       let detach = (): void => {}
@@ -137,6 +143,15 @@ export class Gate {
     })
   }
 
+  /** Frees the in-flight slot and lets the next waiter through. Safe to call once per acquire. */
+  release(): void {
+    if (!this.busy) return
+    if (this.hold !== undefined) clearTimeout(this.hold)
+    this.hold = undefined
+    this.busy = false
+    this.schedule()
+  }
+
   pause(ms = this.pauseMs): void {
     const pausedUntil = this.now() + Math.max(0, ms)
     this.pausedUntil = Math.max(this.pausedUntil, pausedUntil)
@@ -149,6 +164,7 @@ export class Gate {
       pending: this.queue.length,
       pausedMs: Math.max(0, this.pausedUntil - now),
       nextReleaseMs: Math.max(0, this.nextRelease - now),
+      active: this.busy ? 1 : 0,
     }
   }
 
@@ -179,11 +195,11 @@ export class Gate {
   }
 
   private async run(): Promise<void> {
-    if (this.serving || this.closed) return
+    if (this.serving || this.closed || this.busy) return
     this.serving = true
 
     try {
-      while (!this.closed && this.queue.length > 0) {
+      while (!this.closed && !this.busy && this.queue.length > 0) {
         const now = this.now()
         const wait = Math.max(this.nextRelease, this.pausedUntil) - now
         if (wait > 0) {
@@ -193,7 +209,10 @@ export class Gate {
 
         const waiter = this.take()
         if (waiter === undefined) break
+        this.busy = true
         this.nextRelease = now + this.intervalMs
+        this.hold = setTimeout(() => this.release(), this.holdMs)
+        this.hold.unref?.()
         waiter.resolve(now)
       }
     } catch (error) {

@@ -286,12 +286,6 @@ export async function normalize(
     if (!isRecord(config.pools)) throw new Error("model-box: config.pools must be an object")
     for (const [name, pool] of Object.entries(config.pools)) {
       if (!isRecord(pool)) throw new Error(`model-box: pool "${name}" must be an object`)
-      if (
-        pool.cooldownMs !== undefined &&
-        (typeof pool.cooldownMs !== "number" || !Number.isFinite(pool.cooldownMs) || pool.cooldownMs < 0)
-      ) {
-        throw new Error(`model-box: pool "${name}" cooldownMs must be a non-negative number`)
-      }
       pools.set(name, pool as unknown as PoolSpec)
     }
   }

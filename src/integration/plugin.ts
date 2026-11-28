@@ -238,6 +238,12 @@ export class Box {
 
     let response = event.response
     let failures = this.failures.get(counter) ?? 0
+    let delivered = false
+
+    const deliver = (result: Response): void => {
+      event.response = primary ? this.lease(runtime, result) : result
+      delivered = true
+    }
 
     try {
       for (;;) {
@@ -245,17 +251,19 @@ export class Box {
         const status = response.status
 
         if (status >= 200 && status < 300) {
-          if (primary) this.rounds.delete(id)
-          this.seeds.delete(counter)
+          if (primary) {
+            this.rounds.delete(id)
+            this.seeds.delete(id)
+          }
           this.failures.delete(counter)
-          event.response = response
+          deliver(response)
           return
         }
         if (!handled(status)) {
-          event.response = response
+          deliver(response)
           return
         }
-        if (status === 429 && primary) runtime.gate.pause()
+        if (status === 429) runtime.gate.pause()
 
         failures += 1
         this.failures.set(counter, failures)
@@ -285,13 +293,13 @@ export class Box {
         }
 
         const queue = runtime.gate.view()
-        const summary = `${route} ${event.kind} status=${status} attempt=${failures} key=${mask(round.current ?? "")} usable=${decision.usable} queue=${queue.pending}/${runtime.gate.limit} paused=${(queue.pausedMs / 1000).toFixed(1)}s`
+        const summary = `${route} ${event.kind} status=${status} attempt=${failures} key=${mask(round.current ?? "")} usable=${decision.usable} queue=${queue.pending} active=${queue.active} paused=${(queue.pausedMs / 1000).toFixed(1)}s`
 
         if (decision.retry !== true) {
           this.failures.delete(counter)
           if (primary) this.rounds.delete(id)
           log(`${summary} → give up`)
-          event.response = response
+          deliver(response)
           return
         }
 
@@ -304,19 +312,9 @@ export class Box {
         response.body?.cancel().catch(() => {})
         await sleepFn(delay)
 
-        if (primary) {
-          try {
-            await runtime.gate.acquire()
-          } catch {
-            this.failures.delete(counter)
-            event.response = response
-            return
-          }
-        }
-
         const seed = this.seeds.get(counter)
         if (seed === undefined) {
-          event.response = response
+          deliver(response)
           return
         }
 
@@ -330,19 +328,59 @@ export class Box {
           this.failures.delete(counter)
           if (primary) this.rounds.delete(id)
           log(`${summary} → refetch failed: ${describe(error)}`)
-          event.response = response
+          deliver(response)
           return
         }
       }
     } finally {
+      if (!delivered && primary) runtime.gate.release()
       trace(event.model.id, failures, this.env)
     }
   }
 
-  /**
-   * Native retry is a pure veto: `httpResponse` already exhausted the ladder by re-fetching, and the
-   * runner hard-fails after ~11 native attempts, so an error that reaches it must surface as-is.
-   */
+  /** Holds the queue slot until the response body is consumed or cancelled. */
+  private lease(runtime: Runtime, response: Response): Response {
+    if (response.body === null) {
+      runtime.gate.release()
+      return response
+    }
+
+    const reader = response.body.getReader()
+    let released = false
+    const done = (): void => {
+      if (released) return
+      released = true
+      runtime.gate.release()
+    }
+
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const step = await reader.read()
+          if (step.done) {
+            done()
+            controller.close()
+            return
+          }
+          controller.enqueue(step.value)
+        } catch (error) {
+          done()
+          controller.error(error)
+        }
+      },
+      cancel(reason) {
+        done()
+        return reader.cancel(reason)
+      },
+    })
+
+    return new Response(stream, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    })
+  }
+
   retry = (event: SessionRetry): void => {
     if (this.runtimes.get(event.model.id) === undefined) return
 
