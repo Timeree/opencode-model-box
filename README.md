@@ -104,7 +104,7 @@ request(ctx) {
 1. 启动时扫描配置目录 → 注入 provider/model
 2. `http.request`：队列放行 → URL 改写 → 写入 key → 执行 `request` 脚本
 3. `http.response`：可重试响应按阶梯自行重发（换 key、429 暂停队列），成功则替换响应
-4. 原生 retry 一律否决，失败交给上层
+4. 阶梯用尽时把 429/5xx 改写为 422（`model-box: retries exhausted ...`），避免 OpenCode 再走自己的重试
 5. 队列串行：请求按顺序逐个放行，429 时整条队列暂停 `pauseMs`
 6. 每次调用把重试次数追加到 `~/.local/state/opencode/model-box/<月份>/<模型ID>.log`（内容只有数字）；`MODEL_BOX_LOG=off` 关闭，`MODEL_BOX_LOG=<dir>` 改目录
 7. 配置变更热加载，重建模型/key 池/队列/重试

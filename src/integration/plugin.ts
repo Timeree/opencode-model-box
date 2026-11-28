@@ -116,6 +116,7 @@ export class Box {
   /** Pristine copies of each in-flight request body, so a plugin-side retry can resend it. */
   private readonly seeds = new Map<string, Seed>()
   private readonly failures = new Map<string, number>()
+  private readonly sealed = new WeakSet<Response>()
   private readonly env: NodeJS.ProcessEnv
   private chain: Promise<void> = Promise.resolve()
 
@@ -307,7 +308,7 @@ export class Box {
           this.failures.delete(counter)
           if (primary) this.rounds.delete(id)
           log(`${summary} → give up`)
-          deliver(response)
+          deliver(this.exhausted(status, failures, response))
           return
         }
 
@@ -336,7 +337,7 @@ export class Box {
           this.failures.delete(counter)
           if (primary) this.rounds.delete(id)
           log(`${summary} → refetch failed: ${describe(error)}`)
-          deliver(response)
+          deliver(this.exhausted(response.status, failures, response))
           return
         }
       }
@@ -346,9 +347,29 @@ export class Box {
     }
   }
 
+  /**
+   * A 429/5xx that survived the ladder must not re-enter opencode's own retry loop, which hard-fails
+   * after ~11 attempts. It is rewritten to a plain non-retryable error that still names the cause.
+   */
+  private exhausted(status: number, attempts: number, original: Response): Response {
+    if (status !== 429 && status < 500) return original
+    original.body?.cancel().catch(() => {})
+    const response = new Response(
+      JSON.stringify({
+        error: {
+          message: `model-box: retries exhausted after ${attempts} attempts (upstream status ${status})`,
+          type: "model_box_exhausted",
+        },
+      }),
+      { status: 422, headers: { "content-type": "application/json" } },
+    )
+    this.sealed.add(response)
+    return response
+  }
+
   /** Holds the queue slot until the response body is consumed or cancelled. */
   private lease(runtime: Runtime, response: Response): Response {
-    if (response.body === null) {
+    if (this.sealed.has(response) || response.body === null) {
       runtime.gate.release()
       return response
     }
