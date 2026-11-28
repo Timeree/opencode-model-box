@@ -1,0 +1,46 @@
+{
+  "name": "opencode-model-box",
+  "version": "0.1.0",
+  "description": "Self-maintained model box for OpenCode V2: script-defined models, key pools, custom retry and request logic",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "docs",
+    "examples"
+  ],
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/**/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.2.6"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "^2.2.6",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "model",
+    "provider",
+    "llm",
+    "api-key",
+    "key-pool",
+    "retry",
+    "ai-sdk"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Timeree/opencode-model-box"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

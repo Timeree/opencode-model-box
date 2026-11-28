@@ -1,0 +1,548 @@
+import type { Plugin } from "@opencode/plugin"
+import type { Registration } from "@opencode/plugin/promise/registration"
+import type {
+  SessionHttpRequest,
+  SessionHttpResponse,
+  SessionModelRequest,
+  SessionRetry,
+} from "@opencode/plugin/promise/session"
+import { mask, normalize } from "../core/config.ts"
+import { dirPath, discover, merge } from "../core/discover.ts"
+import { Gate, QueueFullError, sleep, type GateOptions } from "../core/gate.ts"
+import { captureShapes, writeKey } from "../core/headers.ts"
+import { applyDiscoveredLimits, type LimitsFetch } from "../core/limits.ts"
+import { describe, log } from "../core/log.ts"
+import { Pool } from "../core/pool.ts"
+import { decide } from "../core/policy.ts"
+import { applyRequest, buildRequest, rewriteRequest } from "../core/request.ts"
+import { readState, statePath, writeState } from "../core/state.ts"
+import type { NormalizedConfig, QueueOptions, RequestInput, ResolvedModel, RetryInput } from "../core/types.ts"
+import { buildModels, buildProviderInfo, providerBaseURL } from "./model.ts"
+import {
+  createRound,
+  keyForAttempt,
+  keyIndex,
+  onRetryDecision,
+  resetRound,
+  retryAfterMs,
+  roundExpired,
+  roundKey,
+  trimRounds,
+  type AttemptMode,
+  type Round,
+} from "./retry.ts"
+import { installSkill, loadSkill, skillSummary } from "./skill.ts"
+import { watchConfig, type WatchDelay, type Watcher, type WatchImpl } from "./watch.ts"
+
+type Context = Plugin.Context
+type Cleanup = Plugin.Cleanup
+
+const MAX_SEEDS = 512
+
+function headerPairs(headers: Headers): [string, string][] {
+  const pairs: [string, string][] = []
+  headers.forEach((value, name) => pairs.push([name, value]))
+  return pairs
+}
+
+interface Seed {
+  url: string
+  method: string
+  headers: [string, string][]
+  body?: string
+}
+
+function trimSeeds(seeds: Map<string, Seed>, rounds: Map<string, Round>): void {
+  while (seeds.size > MAX_SEEDS) {
+    const first = seeds.keys().next()
+    if (first.done) return
+    seeds.delete(first.value)
+  }
+  for (const key of seeds.keys()) if (!rounds.has(key)) seeds.delete(key)
+}
+interface Runtime {
+  model: ResolvedModel
+  pool: Pool
+  poolID: string
+  gate: Gate
+}
+
+export interface BoxTiming {
+  now?: () => number
+  sleep?: GateOptions["sleep"]
+  random?: GateOptions["random"]
+  fetch?: (request: Request) => Promise<Response>
+}
+
+function ownKeys(model: ResolvedModel): boolean {
+  return model.spec.keys !== undefined || model.spec.apiKey !== undefined
+}
+
+function sameQueue(a: QueueOptions, b: QueueOptions): boolean {
+  return (
+    a.limit === b.limit &&
+    a.pauseMs === b.pauseMs &&
+    a.intervalMs === b.intervalMs &&
+    a.order === b.order
+  )
+}
+
+function handled(status: number): boolean {
+  return status === 401 || status === 403 || status === 408 || status === 409 || status === 429 || status >= 500
+}
+
+async function jsonBody(request: Request): Promise<unknown> {
+  if (request.method === "GET" || request.method === "HEAD") return undefined
+  if (!request.headers.get("content-type")?.toLowerCase().includes("json")) return undefined
+  try {
+    const text = await request.clone().text()
+    return text === "" ? undefined : JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+export class Box {
+  normalized: NormalizedConfig
+  readonly rounds = new Map<string, Round>()
+  private readonly runtimes = new Map<string, Runtime>()
+  private readonly pools = new Map<string, Pool>()
+  private readonly file: string
+  private readonly timing: BoxTiming
+  private baseURL?: string
+  private readonly warned = new Set<string>()
+  private readonly rotates = new Map<string, number>()
+  private readonly pins = new Set<string>()
+  /** Pristine copies of each in-flight request body, so a plugin-side retry can resend it. */
+  private readonly seeds = new Map<string, Seed>()
+  private readonly failures = new Map<string, number>()
+  private chain: Promise<void> = Promise.resolve()
+
+  constructor(
+    normalized: NormalizedConfig,
+    env: NodeJS.ProcessEnv = process.env,
+    stateFile?: string,
+    timing: BoxTiming = {},
+  ) {
+    this.normalized = normalized
+    this.file = stateFile ?? normalized.stateFile ?? statePath(env)
+    this.timing = timing
+    this.apply(normalized)
+
+    const state = readState(this.file)
+    if (state === undefined) return
+    for (const [poolID, pool] of this.pools) pool.load(state.isolated[poolID] ?? [])
+  }
+
+  /** Serialized so overlapping reloads cannot interleave runtimes/pools. */
+  update = (normalized: NormalizedConfig): Promise<void> => {
+    const run = this.chain.then(() => {
+      this.apply(normalized)
+    })
+    this.chain = run.catch(() => {})
+    return run
+  }
+
+  dispose = (): void => {
+    this.rounds.clear()
+    for (const runtime of this.runtimes.values()) runtime.gate.dispose()
+    this.runtimes.clear()
+    this.pools.clear()
+  }
+
+  modelRequest = (event: SessionModelRequest): void => {
+    const runtime = this.runtimes.get(event.model.id)
+    if (runtime === undefined) return
+    const spec = runtime.model.spec
+    if (spec.baseURL !== undefined) event.baseURL = spec.baseURL
+    if (spec.headers !== undefined) {
+      for (const [name, value] of Object.entries(spec.headers)) event.headers[name] = value
+    }
+  }
+
+  httpRequest = async (event: SessionHttpRequest): Promise<void> => {
+    const runtime = this.runtimes.get(event.model.id)
+    if (runtime === undefined) return
+
+    if (event.kind === "primary") {
+      try {
+        await runtime.gate.acquire()
+      } catch (error) {
+        if (error instanceof QueueFullError) {
+          this.markGiveUp(event)
+          log(`model "${event.model.id}" queue full (${error.limit}) → give up`)
+        }
+        throw error
+      }
+    }
+
+    const baseURL = runtime.model.spec.baseURL
+    if (this.baseURL !== undefined && baseURL !== undefined) {
+      event.request = rewriteRequest(event.request, this.baseURL, baseURL)
+    }
+
+    const key = this.pickKey(event, runtime)
+
+    if (key !== undefined) {
+      const headers = event.request.headers
+      const spec = runtime.model.spec
+      if (spec.headers !== undefined) {
+        for (const [name, value] of Object.entries(spec.headers)) {
+          if (!headers.has(name)) headers.set(name, value)
+        }
+      }
+      writeKey(headers, key, captureShapes(headers))
+    }
+
+    await this.runScript(event, runtime, key)
+
+    if (event.kind === "primary") {
+      const id = roundKey(event.sessionID, event.model.id)
+      const seed: Seed = {
+        url: event.request.url,
+        method: event.request.method,
+        headers: headerPairs(event.request.headers),
+      }
+      const body = await event.request.clone().text().catch(() => undefined)
+      if (body !== undefined && body !== "") seed.body = body
+      this.seeds.delete(id)
+      this.seeds.set(id, seed)
+      trimSeeds(this.seeds, this.rounds)
+    }
+  }
+
+  /**
+   * Owns retries: opencode's native loop hard-fails after ~11 attempts, so a retryable response is
+   * re-fetched here and the successful response replaces `event.response`. The runner only ever
+   * sees the final outcome and never counts our attempts.
+   */
+  httpResponse = async (event: SessionHttpResponse): Promise<void> => {
+    if (event.kind !== "primary") return
+    const runtime = this.runtimes.get(event.model.id)
+    if (runtime === undefined) return
+
+    const id = roundKey(event.sessionID, event.model.id)
+    const route = `${event.model.providerID}/${event.model.id}`
+    const now = (): number => this.timing.now?.() ?? Date.now()
+    const sleepFn = this.timing.sleep ?? sleep
+    const fetchFn = this.timing.fetch ?? fetch
+    let round = this.rounds.get(id)
+    if (round === undefined) {
+      round = createRound(now())
+      this.rounds.set(id, round)
+    }
+    const key = id
+
+    let response = event.response
+    for (;;) {
+      round.lastAt = now()
+      const status = response.status
+      if (status >= 200 && status < 300) {
+        this.rounds.delete(id)
+        this.seeds.delete(id)
+        this.failures.delete(key)
+        event.response = response
+        return
+      }
+      if (!handled(status)) {
+        event.response = response
+        return
+      }
+
+      const rateLimited = status === 429
+      if (rateLimited) runtime.gate.pause()
+
+      const failures = (this.failures.get(key) ?? 0) + 1
+      this.failures.set(key, failures)
+      round.failures = failures
+      const input: RetryInput = {
+        sessionID: event.sessionID,
+        providerID: event.model.providerID,
+        modelID: event.model.id,
+        attempt: round.failures,
+        failures: round.failures,
+        status,
+        type: `http.${status}`,
+        message: response.statusText,
+        retryAfterMs: retryAfterMs(response.headers),
+        key: round.current,
+        keyIndex: keyIndex(runtime.pool, round.current),
+        pool: runtime.pool.view(now()),
+      }
+
+      const outcome = await decide(runtime.model.spec.retry, input, this.normalized.retry)
+      const decision = onRetryDecision({ pool: runtime.pool, key: round.current }, outcome, now())
+      if (outcome.isolate === true) this.persist(runtime.poolID)
+      if (decision.isolated.length > 0) {
+        log(`pool "${runtime.poolID}" isolated=${decision.isolated.map(mask).join(",")}`)
+      }
+
+      const queue = runtime.gate.view()
+      const summary = `${route} status=${status} attempt=${round.failures} key=${mask(round.current ?? "")} usable=${decision.usable} queue=${queue.pending}/${runtime.gate.limit} paused=${(queue.pausedMs / 1000).toFixed(1)}s`
+
+      if (decision.retry !== true) {
+        this.rounds.delete(id)
+        this.failures.delete(key)
+        log(`${summary} → give up`)
+        event.response = response
+        return
+      }
+
+      if (decision.rotate === false) this.pins.add(event.model.id)
+      else this.rotateNext(event.model.id)
+
+      const delay = Math.max(0, decision.delay ?? 0)
+      log(`${summary} → retrying (attempt ${round.failures + 1}) in ${delay}ms ${decision.rotate === false ? "pin" : "rotate"}`)
+
+      response.body?.cancel().catch(() => {})
+      await sleepFn(delay)
+      await runtime.gate.acquire().catch(() => {})
+
+      const seed = this.seeds.get(id)
+      if (seed === undefined) {
+        event.response = response
+        return
+      }
+
+      const picked = this.pickKey(event as unknown as SessionHttpRequest, runtime)
+      round = this.rounds.get(id) ?? round
+      const next = new Request(seed.url, { method: seed.method, headers: seed.headers, body: seed.body })
+      this.applyKey(next, runtime, picked)
+      try {
+        response = await fetchFn(next)
+      } catch (error) {
+        this.rounds.delete(id)
+        this.failures.delete(key)
+        log(`${summary} → refetch failed: ${describe(error)}`)
+        event.response = response
+        return
+      }
+    }
+  }
+
+  /**
+   * Native retry is a pure veto: `httpResponse` already exhausted the ladder by re-fetching, and the
+   * runner hard-fails after ~11 native attempts, so an error that reaches it must surface as-is.
+   */
+  retry = (event: SessionRetry): void => {
+    if (this.runtimes.get(event.model.id) === undefined) return
+    const id = roundKey(event.sessionID, event.model.id)
+    const round = this.rounds.get(id)
+    if (round?.giveUp === true) {
+      this.rounds.delete(id)
+      log(`${event.model.providerID}/${event.model.id} queue full → give up`)
+    }
+    event.decision = { retry: false }
+  }
+
+  private apply(next: NormalizedConfig): void {
+    const runtimes = new Map<string, Runtime>()
+    const pools = new Map<string, Pool>()
+
+    for (const model of next.models.values()) {
+      const poolID = ownKeys(model) ? `model:${model.spec.id}` : model.poolKey
+      let pool = pools.get(poolID)
+      if (pool === undefined) {
+        pool = this.pools.get(poolID) ?? new Pool(model.keys)
+        pool.replace(model.keys)
+        pools.set(poolID, pool)
+      }
+
+      const previous = this.runtimes.get(model.spec.id)
+      let gate: Gate
+      if (previous !== undefined && sameQueue(previous.model.queue, model.queue)) {
+        gate = previous.gate
+      } else {
+        previous?.gate.dispose()
+        gate = new Gate({ modelID: model.spec.id, ...model.queue, ...this.timing })
+      }
+
+      runtimes.set(model.spec.id, { model, pool, poolID, gate })
+    }
+
+    for (const [id, runtime] of this.runtimes) {
+      if (!runtimes.has(id)) runtime.gate.dispose()
+    }
+
+    this.runtimes.clear()
+    for (const [id, runtime] of runtimes) this.runtimes.set(id, runtime)
+    this.pools.clear()
+    for (const [id, pool] of pools) this.pools.set(id, pool)
+
+    this.normalized = next
+    this.baseURL = providerBaseURL(next)
+  }
+
+  /** Forces the next attempt for the model onto a different key. */
+  private rotateNext(modelID: string): void {
+    this.rotates.set(modelID, (this.rotates.get(modelID) ?? 0) + 1)
+  }
+
+  private applyKey(request: Request, runtime: Runtime, key: string | undefined): void {
+    const spec = runtime.model.spec
+    if (spec.headers !== undefined) {
+      for (const [name, value] of Object.entries(spec.headers)) {
+        if (!request.headers.has(name)) request.headers.set(name, value)
+      }
+    }
+    if (key !== undefined) writeKey(request.headers, key, captureShapes(request.headers))
+  }
+
+  private markGiveUp(event: SessionHttpRequest): void {
+    const id = roundKey(event.sessionID, event.model.id)
+    const round = this.rounds.get(id) ?? createRound()
+    round.giveUp = true
+    this.rounds.set(id, round)
+  }
+
+  private pickKey(event: SessionHttpRequest, runtime: Runtime): string | undefined {
+    const now = Date.now()
+    const id = roundKey(event.sessionID, event.model.id)
+    let round = this.rounds.get(id)
+
+    if (event.kind !== "primary") {
+      return keyForAttempt(runtime.pool, round?.current, "rotate", now)
+    }
+
+    if (round === undefined || roundExpired(round, now)) {
+      round = createRound(now)
+      this.rounds.set(id, round)
+      trimRounds(this.rounds, now)
+    }
+
+    const modelID = event.model.id
+    const rotates = this.rotates.get(modelID) ?? 0
+    let mode: AttemptMode = "rotate"
+    if (rotates > 0) {
+      this.rotates.set(modelID, rotates - 1)
+    } else if (this.pins.has(modelID) && round.current !== undefined) {
+      this.pins.delete(modelID)
+      mode = "pin"
+    } else {
+      resetRound(round, now)
+    }
+
+    const key = keyForAttempt(runtime.pool, round.current, mode, now)
+    round.current = key
+    round.lastAt = now
+    return key
+  }
+
+  private async runScript(
+    event: SessionHttpRequest,
+    runtime: Runtime,
+    key: string | undefined,
+  ): Promise<void> {
+    const spec = runtime.model.spec
+    const script = spec.request
+    if (script === undefined) return
+
+    const round = this.rounds.get(roundKey(event.sessionID, event.model.id))
+    const input: RequestInput = {
+      sessionID: event.sessionID,
+      providerID: event.model.providerID,
+      modelID: event.model.id,
+      upstreamID: spec.model ?? spec.id,
+      kind: event.kind,
+      request: event.request,
+      key,
+      attempt: (round?.failures ?? 0) + 1,
+      pool: runtime.pool.view(),
+      headers: new Headers(event.request.headers),
+      body: await jsonBody(event.request),
+      state: {},
+    }
+
+    const applied = await applyRequest(script, input)
+    if (applied.response !== undefined) {
+      if (!this.warned.has(spec.id)) {
+        this.warned.add(spec.id)
+        log(
+          `model "${spec.id}" request script returned a Response; http.request cannot short-circuit this runtime, ignoring it`,
+        )
+      }
+      event.request = buildRequest(input)
+      return
+    }
+
+    if (applied.request !== undefined) event.request = applied.request
+  }
+
+  private persist(poolID: string): void {
+    const pool = this.pools.get(poolID)
+    if (pool === undefined) return
+    const state = readState(this.file) ?? { version: 1 as const, isolated: {} }
+    state.isolated[poolID] = pool.isolatedKeys()
+    writeState(state, this.file)
+  }
+}
+
+export interface SetupOptions {
+  env?: NodeJS.ProcessEnv
+  dir?: string
+  stateFile?: string
+  skillPaths?: string[]
+  timing?: BoxTiming
+  watch?: boolean
+  delayMs?: number
+  watchImpl?: WatchImpl
+  watchDelay?: WatchDelay
+  limitsFetch?: LimitsFetch
+  signal?: AbortSignal
+}
+
+export async function setup(ctx: Context, options: SetupOptions = {}): Promise<Cleanup> {
+  const env = options.env ?? process.env
+  const dir = options.dir ?? dirPath(env)
+  const configs = await discover(dir)
+  const normalized = await normalize(merge(configs), env)
+  await applyDiscoveredLimits(normalized, { fetch: options.limitsFetch, signal: options.signal })
+  const registrations: Registration[] = []
+  const skill = loadSkill(options.skillPaths)
+  registrations.push(await installSkill(ctx, skill))
+
+  let box: Box | undefined
+  let watcher: Watcher | undefined
+  const { id: providerID, activation } = normalized.provider
+
+  if (activation !== "disabled") {
+    box = new Box(normalized, env, options.stateFile, options.timing)
+    registrations.push(
+      await ctx.provider.transform((editor) => {
+        if (box === undefined) return
+        if (editor.get(providerID) !== undefined) editor.remove(providerID)
+        const active = box.normalized
+        if (active.provider.activation === "disabled" || active.models.size === 0) return
+        editor.add({ info: buildProviderInfo(active), models: buildModels(active) })
+      }),
+    )
+    registrations.push(await ctx.session.hook("model.request", box.modelRequest, { providerID }))
+    registrations.push(await ctx.session.hook("http.request", box.httpRequest, { providerID }))
+    registrations.push(await ctx.session.hook("http.response", box.httpResponse, { providerID }))
+    registrations.push(await ctx.session.hook("retry", box.retry, { providerID }))
+    log(`provider ${providerID}: ${normalized.models.size} model(s); skill ${skillSummary(skill)}`)
+
+    if (options.watch !== false) {
+      watcher = watchConfig(
+        dir,
+        async () => {
+          const next = await normalize(merge(await discover(dir, { strict: true })), env)
+          await applyDiscoveredLimits(next, { fetch: options.limitsFetch, signal: options.signal })
+          await box!.update(next)
+          await ctx.provider.reload()
+          await ctx.model.reload()
+          log(`config reloaded: ${next.models.size} model(s)`)
+        },
+        { delayMs: options.delayMs, watchImpl: options.watchImpl, delay: options.watchDelay },
+      )
+    }
+  } else {
+    log(`no models injected (provider disabled); skill ${skillSummary(skill)}`)
+  }
+
+  return async () => {
+    watcher?.close()
+    for (const registration of registrations.reverse()) await registration.dispose().catch(() => {})
+    box?.dispose()
+  }
+}
