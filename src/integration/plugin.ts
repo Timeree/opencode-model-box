@@ -166,9 +166,11 @@ export class Box {
     const runtime = this.runtimes.get(event.model.id)
     if (runtime === undefined) return
 
+    let leased = false
     if (event.kind === "primary") {
       try {
         await runtime.gate.acquire()
+        leased = true
       } catch (error) {
         if (error instanceof QueueFullError) {
           this.markGiveUp(event)
@@ -177,6 +179,8 @@ export class Box {
         throw error
       }
     }
+
+    try {
 
     const baseURL = runtime.model.spec.baseURL
     if (this.baseURL !== undefined && baseURL !== undefined) {
@@ -210,6 +214,10 @@ export class Box {
       this.seeds.delete(id)
       this.seeds.set(id, seed)
       trimSeeds(this.seeds)
+    }
+    } catch (error) {
+      if (leased) runtime.gate.release()
+      throw error
     }
   }
 

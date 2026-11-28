@@ -5,7 +5,7 @@ export const QUEUE = {
   order: "fifo",
 } as const
 
-const HOLD_MS = 10 * 60_000
+const HOLD_MS = 2 * 60_000
 
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>
 export type GateOrder = "fifo" | "random"
