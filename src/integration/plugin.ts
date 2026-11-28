@@ -335,7 +335,7 @@ export class Box {
         }
       }
     } finally {
-      trace(`model=${event.model.id} retries=${failures}`, this.env)
+      trace(event.model.id, failures, this.env)
     }
   }
 
