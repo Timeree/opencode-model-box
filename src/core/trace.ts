@@ -16,7 +16,7 @@ export function trace(line: string, env: Record<string, string | undefined> = pr
   if (file === undefined) return
   try {
     mkdirSync(path.dirname(file), { recursive: true })
-    appendFileSync(file, `${new Date().toISOString()} ${line}\n`)
+    appendFileSync(file, `${line}\n`)
   } catch {
     // 日志失败不影响请求
   }

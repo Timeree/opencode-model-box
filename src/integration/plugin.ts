@@ -117,7 +117,6 @@ export class Box {
   /** Pristine copies of each in-flight request body, so a plugin-side retry can resend it. */
   private readonly seeds = new Map<string, Seed>()
   private readonly failures = new Map<string, number>()
-  private readonly started = new Map<string, number>()
   private readonly env: NodeJS.ProcessEnv
   private chain: Promise<void> = Promise.resolve()
 
@@ -237,7 +236,6 @@ export class Box {
     }
     const key = id
 
-    const began = this.started.get(id) ?? now()
     let failures = round.failures
     let response = event.response
     try {
@@ -326,12 +324,7 @@ export class Box {
       }
     }
     } finally {
-      const status = event.response.status
-      this.started.delete(id)
-      trace(
-        `model=${event.model.id} retries=${failures} status=${status} ms=${Math.max(0, now() - began)}`,
-        this.env,
-      )
+      trace(`model=${event.model.id} retries=${failures}`, this.env)
     }
   }
 
