@@ -65,7 +65,7 @@ export default {
 | `baseURL` | 上游地址；不同 baseURL 的模型共用 provider，按请求改写 URL |
 | `keys` / `apiKey` / `pool` | key 来源，数组、`env:VAR`、`${VAR}`、函数均可，自动去重 |
 | `headers` / `body` | 附加头与请求体字段 |
-| `limit` | `{ context, input?, output }` |
+| `limit` | `{ context, input?, output }`；未填时启动会请求 `/models` 自动补齐 |
 | `cost` | `[{ input, output, cache:{read,write}, tier? }]`（美元/百万 token）或单个对象 |
 | `capability` | `{ tools, input, output, temperature, reasoning }` |
 | `variants` / `compatibility` / `status` / `package` / `enabled` | 透传到模型列表 |
@@ -105,7 +105,8 @@ request(ctx) {
 2. `http.request`：队列放行 → URL 改写 → 写入 key → 执行 `request` 脚本
 3. `http.response`：可重试响应按阶梯自行重发（换 key、429 暂停队列），成功则替换响应
 4. 原生 retry 一律否决，失败交给上层
-5. 配置变更热加载，重建模型/key 池/队列/重试
+5. 重试后成功时，在会话里追加一条 `model-box: 本轮重试 N 次` 提示（仅在 N>0）
+6. 配置变更热加载，重建模型/key 池/队列/重试
 
 ## 排错
 

@@ -24,7 +24,7 @@ export default {
 
 ## 字段
 `BoxConfig`: `provider{id,name,package,activation}` | `models[]`(必填) | `pools{name:{keys,cooldownMs}}` | `retry{maxAttempts,baseMs,factor,capMs,retryAfter,ladder,script}` | `queue{limit,pauseMs,intervalMs,order}` | `stateFile`(默认 `~/.config/opencode/model-box-state.json`)
-`ModelSpec`: `id*` | `name` | `model` | `baseURL` | `keys|apiKey` | `pool` | `headers` | `body` | `limit{context,input,output}` | `queue{limit,pauseMs,intervalMs,order}` | `cost` | `capability{tools,input,output,temperature,reasoning}` | `variants[{id,headers,body,settings}]` | `compatibility` | `enabled` | `status` | `package` | `retry` | `request`
+`ModelSpec`: `id*` | `name` | `model` | `baseURL` | `keys|apiKey` | `pool` | `headers` | `body` | `limit{context,input,output}`（未填时启动请求 `/models` 自动补齐） | `queue{limit,pauseMs,intervalMs,order}` | `cost` | `capability{tools,input,output,temperature,reasoning}` | `variants[{id,headers,body,settings}]` | `compatibility` | `enabled` | `status` | `package` | `retry` | `request`
 `cost`: `{input,output,cache?{read,write},tier?{type:"context",size}}` 或其数组；数值缺省按 `0`，非对象项告警后丢弃
 默认：`provider.id=model-box`、`name=id`、`activation=auto`、`package=@opencode/ai/providers/openai-compatible`；`model=id`、`pool=provider.id`、`limit=128000/8192`、`status=active`、`enabled` 默认 true
 `baseURL`：provider 取模型顺序中第一个 `baseURL`；其他模型按请求前缀改写 URL（对上层仍是单 provider）

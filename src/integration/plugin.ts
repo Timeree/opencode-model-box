@@ -72,6 +72,8 @@ export interface BoxTiming {
   sleep?: GateOptions["sleep"]
   random?: GateOptions["random"]
   fetch?: (request: Request) => Promise<Response>
+  /** Client-visible line, used to report retries that ended in success. */
+  notice?: (input: { sessionID: string; text: string }) => void
 }
 
 function ownKeys(model: ResolvedModel): boolean {
@@ -233,7 +235,9 @@ export class Box {
     }
     const key = id
 
+    let failures = round.failures
     let response = event.response
+    try {
     for (;;) {
       round.lastAt = now()
       const status = response.status
@@ -252,7 +256,7 @@ export class Box {
       const rateLimited = status === 429
       if (rateLimited) runtime.gate.pause()
 
-      const failures = (this.failures.get(key) ?? 0) + 1
+      failures = (this.failures.get(key) ?? 0) + 1
       this.failures.set(key, failures)
       round.failures = failures
       const input: RetryInput = {
@@ -316,6 +320,12 @@ export class Box {
         log(`${summary} → refetch failed: ${describe(error)}`)
         event.response = response
         return
+      }
+    }
+    } finally {
+      const status = event.response.status
+      if (status >= 200 && status < 300 && failures > 0) {
+        this.timing.notice?.({ sessionID: event.sessionID, text: `model-box: 本轮重试 ${failures} 次` })
       }
     }
   }
@@ -506,7 +516,18 @@ export async function setup(ctx: Context, options: SetupOptions = {}): Promise<C
   const { id: providerID, activation } = normalized.provider
 
   if (activation !== "disabled") {
-    box = new Box(normalized, env, options.stateFile, options.timing)
+    const timing: BoxTiming = {
+      ...options.timing,
+      notice:
+        options.timing?.notice ??
+        ((input) => {
+          if (typeof ctx.session.synthetic !== "function") return
+          void ctx.session
+            .synthetic({ sessionID: input.sessionID, text: input.text, resume: false, delivery: "queue" })
+            .catch(() => {})
+        }),
+    }
+    box = new Box(normalized, env, options.stateFile, timing)
     registrations.push(
       await ctx.provider.transform((editor) => {
         if (box === undefined) return
