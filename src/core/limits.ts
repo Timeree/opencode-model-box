@@ -36,36 +36,33 @@ export interface DiscoveredLimits {
   output?: number
 }
 
-function number(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value) && value >= MIN_CONTEXT && value <= MAX_CONTEXT) {
-    return Math.floor(value)
-  }
-  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
-    const parsed = Number(value.trim())
-    if (parsed >= MIN_CONTEXT && parsed <= MAX_CONTEXT) return parsed
-  }
-  return undefined
+const SUFFIX: Record<string, number> = { k: 1_000, m: 1_000_000 }
+
+function parse(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.floor(value)
+  if (typeof value !== "string") return undefined
+  const match = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(value.trim())
+  if (match === null) return undefined
+  return Math.floor(Number(match[1]) * (match[2] ? SUFFIX[match[2].toLowerCase()] : 1))
 }
 
-function find(record: Record<string, unknown>, keys: readonly string[]): number | undefined {
+function number(value: unknown, min = MIN_CONTEXT): number | undefined {
+  const parsed = parse(value)
+  return parsed !== undefined && parsed >= min && parsed <= MAX_CONTEXT ? parsed : undefined
+}
+
+function find(record: Record<string, unknown>, keys: readonly string[], min = MIN_CONTEXT): number | undefined {
   for (const key of keys) {
-    const value = number(record[key])
+    const value = number(record[key], min)
     if (value !== undefined) return value
   }
   for (const name of NESTED) {
     const nested = record[name]
     if (nested !== null && typeof nested === "object" && !Array.isArray(nested)) {
       for (const key of keys) {
-        const value = number((nested as Record<string, unknown>)[key])
+        const value = number((nested as Record<string, unknown>)[key], min)
         if (value !== undefined) return value
       }
-    }
-  }
-  const top = record.top_provider
-  if (top !== null && typeof top === "object" && !Array.isArray(top)) {
-    for (const key of keys) {
-      const value = number((top as Record<string, unknown>)[key])
-      if (value !== undefined) return value
     }
   }
   return undefined
@@ -108,7 +105,7 @@ export async function fetchModelLimits(
 
     return {
       context: find(entry, CONTEXT_KEYS),
-      output: find(entry, OUTPUT_KEYS),
+      output: find(entry, OUTPUT_KEYS, 1),
     }
   } catch {
     return {}
@@ -122,11 +119,13 @@ export async function fetchModelLimits(
  * Fills limits left unset in scripts from the provider's /models endpoint. Explicit values always
  * win, failures are non-fatal: a broken endpoint keeps the compile-time defaults.
  */
+const CACHE_TTL_MS = 10 * 60_000
+const cache = new Map<string, { at: number; value: DiscoveredLimits }>()
+
 export async function applyDiscoveredLimits(
   config: NormalizedConfig,
   options: { fetch?: LimitsFetch; signal?: AbortSignal } = {},
 ): Promise<void> {
-  const cache = new Map<string, Promise<DiscoveredLimits>>()
   const jobs: Promise<void>[] = []
 
   for (const model of config.models.values()) {
@@ -136,18 +135,21 @@ export async function applyDiscoveredLimits(
     const needOutput = model.spec.limit?.output === undefined
     if (!needContext && !needOutput) continue
 
-    const cacheKey = `${baseURL}\0${model.keys[0] ?? ""}`
-    let pending = cache.get(cacheKey)
-    if (pending === undefined) {
-      pending = fetchModelLimits({
-        baseURL,
-        key: model.keys[0],
-        modelID: model.spec.model ?? model.spec.id,
-        fetch: options.fetch,
-        signal: options.signal,
-      })
-      cache.set(cacheKey, pending)
-    }
+    const cacheKey = `${baseURL}\0${model.spec.model ?? model.spec.id}`
+    const hit = cache.get(cacheKey)
+    const pending =
+      hit !== undefined && Date.now() - hit.at < CACHE_TTL_MS
+        ? Promise.resolve(hit.value)
+        : fetchModelLimits({
+            baseURL,
+            key: model.keys[0],
+            modelID: model.spec.model ?? model.spec.id,
+            fetch: options.fetch,
+            signal: options.signal,
+          }).then((value) => {
+            cache.set(cacheKey, { at: Date.now(), value })
+            return value
+          })
 
     jobs.push(
       pending.then((found) => {

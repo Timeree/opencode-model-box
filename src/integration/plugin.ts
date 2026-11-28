@@ -53,13 +53,12 @@ interface Seed {
   body?: string
 }
 
-function trimSeeds(seeds: Map<string, Seed>, rounds: Map<string, Round>): void {
+function trimSeeds(seeds: Map<string, Seed>): void {
   while (seeds.size > MAX_SEEDS) {
     const first = seeds.keys().next()
     if (first.done) return
     seeds.delete(first.value)
   }
-  for (const key of seeds.keys()) if (!rounds.has(key)) seeds.delete(key)
 }
 interface Runtime {
   model: ResolvedModel
@@ -199,8 +198,8 @@ export class Box {
 
     await this.runScript(event, runtime, key)
 
-    if (event.kind === "primary") {
-      const id = roundKey(event.sessionID, event.model.id)
+    {
+      const id = `${roundKey(event.sessionID, event.model.id)}\u0000${event.kind}`
       const seed: Seed = {
         url: event.request.url,
         method: event.request.method,
@@ -210,119 +209,130 @@ export class Box {
       if (body !== undefined && body !== "") seed.body = body
       this.seeds.delete(id)
       this.seeds.set(id, seed)
-      trimSeeds(this.seeds, this.rounds)
+      trimSeeds(this.seeds)
     }
   }
 
   /**
    * Owns retries: opencode's native loop hard-fails after ~11 attempts, so a retryable response is
-   * re-fetched here and the successful response replaces `event.response`. The runner only ever
-   * sees the final outcome and never counts our attempts.
+   * re-fetched here and the successful response replaces `event.response`. Applies to every request
+   * kind; only primary calls take a queue slot or pause the queue.
    */
   httpResponse = async (event: SessionHttpResponse): Promise<void> => {
-    if (event.kind !== "primary") return
     const runtime = this.runtimes.get(event.model.id)
     if (runtime === undefined) return
 
     const id = roundKey(event.sessionID, event.model.id)
-    const route = `${event.model.providerID}/${event.model.id}`
+    const primary = event.kind === "primary"
+    const counter = `${id}\u0000${event.kind}`
     const now = (): number => this.timing.now?.() ?? Date.now()
     const sleepFn = this.timing.sleep ?? sleep
     const fetchFn = this.timing.fetch ?? fetch
+    const route = `${event.model.providerID}/${event.model.id}`
+
     let round = this.rounds.get(id)
     if (round === undefined) {
       round = createRound(now())
       this.rounds.set(id, round)
     }
-    const key = id
 
-    let failures = round.failures
     let response = event.response
+    let failures = this.failures.get(counter) ?? 0
+
     try {
-    for (;;) {
-      round.lastAt = now()
-      const status = response.status
-      if (status >= 200 && status < 300) {
-        this.rounds.delete(id)
-        this.seeds.delete(id)
-        this.failures.delete(key)
-        event.response = response
-        return
+      for (;;) {
+        round.lastAt = now()
+        const status = response.status
+
+        if (status >= 200 && status < 300) {
+          if (primary) this.rounds.delete(id)
+          this.seeds.delete(counter)
+          this.failures.delete(counter)
+          event.response = response
+          return
+        }
+        if (!handled(status)) {
+          event.response = response
+          return
+        }
+        if (status === 429 && primary) runtime.gate.pause()
+
+        failures += 1
+        this.failures.set(counter, failures)
+        round.failures = failures
+
+        const input: RetryInput = {
+          sessionID: event.sessionID,
+          providerID: event.model.providerID,
+          modelID: event.model.id,
+          attempt: failures,
+          failures,
+          status,
+          type: `http.${status}`,
+          message: response.statusText,
+          retryAfterMs: retryAfterMs(response.headers),
+          key: round.current,
+          keyIndex: keyIndex(runtime.pool, round.current),
+          pool: runtime.pool.view(now()),
+        }
+
+        const outcome = await decide(runtime.model.spec.retry, input, this.normalized.retry)
+        const decision = onRetryDecision({ pool: runtime.pool, key: round.current }, outcome, now())
+        if (outcome.isolate === true) this.persist(runtime.poolID)
+        if (decision.isolated.length > 0) {
+          log(`pool "${runtime.poolID}" isolated=${decision.isolated.map(mask).join(",")}`)
+        }
+
+        const queue = runtime.gate.view()
+        const summary = `${route} ${event.kind} status=${status} attempt=${failures} key=${mask(round.current ?? "")} usable=${decision.usable} queue=${queue.pending}/${runtime.gate.limit} paused=${(queue.pausedMs / 1000).toFixed(1)}s`
+
+        if (decision.retry !== true) {
+          this.failures.delete(counter)
+          if (primary) this.rounds.delete(id)
+          log(`${summary} → give up`)
+          event.response = response
+          return
+        }
+
+        if (decision.rotate === false) this.pins.add(event.model.id)
+        else this.rotateNext(event.model.id)
+
+        const delay = Math.max(0, decision.delay ?? 0)
+        log(`${summary} → retrying (attempt ${failures + 1}) in ${delay}ms ${decision.rotate === false ? "pin" : "rotate"}`)
+
+        response.body?.cancel().catch(() => {})
+        await sleepFn(delay)
+
+        if (primary) {
+          try {
+            await runtime.gate.acquire()
+          } catch {
+            this.failures.delete(counter)
+            event.response = response
+            return
+          }
+        }
+
+        const seed = this.seeds.get(counter)
+        if (seed === undefined) {
+          event.response = response
+          return
+        }
+
+        const picked = this.pickKey(event as unknown as SessionHttpRequest, runtime)
+        round = this.rounds.get(id) ?? round
+        const next = new Request(seed.url, { method: seed.method, headers: seed.headers, body: seed.body })
+        this.applyKey(next, runtime, picked)
+        try {
+          response = await fetchFn(next)
+        } catch (error) {
+          this.failures.delete(counter)
+          if (primary) this.rounds.delete(id)
+          log(`${summary} → refetch failed: ${describe(error)}`)
+          event.response = response
+          return
+        }
       }
-      if (!handled(status)) {
-        event.response = response
-        return
-      }
-
-      const rateLimited = status === 429
-      if (rateLimited) runtime.gate.pause()
-
-      failures = (this.failures.get(key) ?? 0) + 1
-      this.failures.set(key, failures)
-      round.failures = failures
-      const input: RetryInput = {
-        sessionID: event.sessionID,
-        providerID: event.model.providerID,
-        modelID: event.model.id,
-        attempt: round.failures,
-        failures: round.failures,
-        status,
-        type: `http.${status}`,
-        message: response.statusText,
-        retryAfterMs: retryAfterMs(response.headers),
-        key: round.current,
-        keyIndex: keyIndex(runtime.pool, round.current),
-        pool: runtime.pool.view(now()),
-      }
-
-      const outcome = await decide(runtime.model.spec.retry, input, this.normalized.retry)
-      const decision = onRetryDecision({ pool: runtime.pool, key: round.current }, outcome, now())
-      if (outcome.isolate === true) this.persist(runtime.poolID)
-      if (decision.isolated.length > 0) {
-        log(`pool "${runtime.poolID}" isolated=${decision.isolated.map(mask).join(",")}`)
-      }
-
-      const queue = runtime.gate.view()
-      const summary = `${route} status=${status} attempt=${round.failures} key=${mask(round.current ?? "")} usable=${decision.usable} queue=${queue.pending}/${runtime.gate.limit} paused=${(queue.pausedMs / 1000).toFixed(1)}s`
-
-      if (decision.retry !== true) {
-        this.rounds.delete(id)
-        this.failures.delete(key)
-        log(`${summary} → give up`)
-        event.response = response
-        return
-      }
-
-      if (decision.rotate === false) this.pins.add(event.model.id)
-      else this.rotateNext(event.model.id)
-
-      const delay = Math.max(0, decision.delay ?? 0)
-      log(`${summary} → retrying (attempt ${round.failures + 1}) in ${delay}ms ${decision.rotate === false ? "pin" : "rotate"}`)
-
-      response.body?.cancel().catch(() => {})
-      await sleepFn(delay)
-      await runtime.gate.acquire().catch(() => {})
-
-      const seed = this.seeds.get(id)
-      if (seed === undefined) {
-        event.response = response
-        return
-      }
-
-      const picked = this.pickKey(event as unknown as SessionHttpRequest, runtime)
-      round = this.rounds.get(id) ?? round
-      const next = new Request(seed.url, { method: seed.method, headers: seed.headers, body: seed.body })
-      this.applyKey(next, runtime, picked)
-      try {
-        response = await fetchFn(next)
-      } catch (error) {
-        this.rounds.delete(id)
-        this.failures.delete(key)
-        log(`${summary} → refetch failed: ${describe(error)}`)
-        event.response = response
-        return
-      }
-    }
     } finally {
       trace(`model=${event.model.id} retries=${failures}`, this.env)
     }
@@ -334,12 +344,25 @@ export class Box {
    */
   retry = (event: SessionRetry): void => {
     if (this.runtimes.get(event.model.id) === undefined) return
+
     const id = roundKey(event.sessionID, event.model.id)
     const round = this.rounds.get(id)
     if (round?.giveUp === true) {
       this.rounds.delete(id)
+      event.decision = { retry: false }
       log(`${event.model.providerID}/${event.model.id} queue full → give up`)
+      return
     }
+
+    const status = event.error.status
+    const probe = `${event.error.type} ${event.error.message} ${event.error.response?.body ?? ""}`
+    const rate = status === 429 || /tpm|rpm|rate.?limit|too many requests|429/i.test(probe)
+    const ours =
+      rate ||
+      (status !== undefined && (status === 401 || status === 403 || status === 408 || status === 409 || status >= 500))
+    // Transport/timeout and anything we did not retry stay with the runtime's own policy.
+    if (!ours) return
+
     event.decision = { retry: false }
   }
 
