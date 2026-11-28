@@ -70,7 +70,7 @@ export default {
 | `capability` | `{ tools, input, output, temperature, reasoning }` |
 | `variants` / `compatibility` / `status` / `package` / `enabled` | 透传到模型列表 |
 | `queue` | `{ limit, pauseMs, intervalMs, order: "fifo" \| "random" }`，默认 `100 / 5000 / 500 / fifo` |
-| `retry` | 该模型的重试脚本，优先于全局 |
+| `retry` | 该模型的重试配置对象或脚本；对象与全局浅合并（`ladder` 等可逐模型覆盖） |
 
 ### retry
 

@@ -276,7 +276,8 @@ export class Box {
           pool: runtime.pool.view(now()),
         }
 
-        const outcome = await decide(runtime.model.spec.retry, input, this.normalized.retry)
+        const script = typeof runtime.model.spec.retry === "function" ? runtime.model.spec.retry : undefined
+        const outcome = await decide(script, input, runtime.model.retry)
         const decision = onRetryDecision({ pool: runtime.pool, key: round.current }, outcome, now())
         if (outcome.isolate === true) this.persist(runtime.poolID)
         if (decision.isolated.length > 0) {

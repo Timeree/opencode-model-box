@@ -230,6 +230,19 @@ function ladderOf(raw: unknown): LadderTier[] | undefined {
   return tiers.length > 0 ? tiers : undefined
 }
 
+export function retryOf(raw: unknown): RetryConfig {
+  if (raw === undefined) return {}
+  if (!isRecord(raw)) {
+    log("retry must be an object; ignored")
+    return {}
+  }
+  const retry: RetryConfig = { ...(raw as RetryConfig) }
+  const ladder = ladderOf(retry.ladder)
+  if (ladder === undefined) delete retry.ladder
+  else retry.ladder = ladder
+  return retry
+}
+
 function limitOf(spec: Record<string, unknown>, field: "context" | "output"): number | undefined {
   const limit = spec.limit
   if (limit === undefined) return undefined
@@ -317,13 +330,17 @@ export async function normalize(
         output: limitOf(entry, "output") ?? LIMIT.output,
       },
       queue: { ...queue, ...queueOf(entry.queue, modelID) } satisfies QueueOptions,
+      retry: {},
     })
   }
 
-  const retry: RetryConfig = { ...(config.retry ?? {}) }
-  const ladder = ladderOf(retry.ladder)
-  if (ladder === undefined) delete retry.ladder
-  else retry.ladder = ladder
+  const retry = retryOf(config.retry)
+  for (const model of models.values()) {
+    const own = model.spec.retry
+    if (typeof own === "function") model.retry = { ...retry, script: own }
+    else if (own !== undefined) model.retry = { ...retry, ...retryOf(own) }
+    else model.retry = retry
+  }
 
   const normalized: NormalizedConfig = {
     provider,

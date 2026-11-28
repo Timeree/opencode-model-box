@@ -143,6 +143,8 @@ export interface ResolvedModel {
   keyless: boolean
   limit: { context: number; output: number }
   queue: QueueOptions
+  /** Global retry merged with this model's own `retry` object. */
+  retry: RetryConfig
 }
 
 export interface NormalizedConfig {
