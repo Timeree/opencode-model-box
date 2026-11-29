@@ -118,6 +118,7 @@ export class Box {
   private readonly failures = new Map<string, number>()
   private readonly sealed = new WeakSet<Response>()
   private readonly queuedAt = new Map<string, number>()
+  private readonly startedAt = new Map<string, number>()
   private readonly env: NodeJS.ProcessEnv
   private chain: Promise<void> = Promise.resolve()
 
@@ -176,6 +177,7 @@ export class Box {
     if (event.kind === "primary") {
       try {
         await runtime.gate.acquire()
+        this.startedAt.set(id, this.timing.now?.() ?? Date.now())
         leased = true
       } catch (error) {
         if (error instanceof QueueFullError) {
@@ -353,9 +355,11 @@ export class Box {
         }
       }
     } finally {
+      const wait = (this.startedAt.get(counter) ?? this.queuedAt.get(counter) ?? 0) - (this.queuedAt.get(counter) ?? 0)
       this.queuedAt.delete(counter)
+      this.startedAt.delete(counter)
       if (!delivered && primary) runtime.gate.release()
-      trace(event.model.id, failures, elapsed, this.env)
+      trace(event.model.id, failures, elapsed, wait, this.env)
     }
   }
 
