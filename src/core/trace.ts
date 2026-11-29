@@ -28,7 +28,8 @@ export function trace(
     mkdirSync(path.dirname(file), { recursive: true })
     const total = (Math.max(0, elapsedMs) / 1000).toFixed(1)
     const wait = (Math.max(0, waitMs) / 1000).toFixed(1)
-    appendFileSync(file, `${retries} ${total}s q${wait}s\n`)
+    const upstream = (Math.max(0, elapsedMs - waitMs) / 1000).toFixed(1)
+    appendFileSync(file, `${retries} ${total}s q${wait}s u${upstream}s\n`)
   } catch {
     // 日志失败不影响请求
   }
