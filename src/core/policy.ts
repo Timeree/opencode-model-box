@@ -25,7 +25,10 @@ export function ladderDelay(ladder: LadderTier[] | undefined, attempt: number): 
 
   let index = Math.max(1, Math.trunc(attempt)) - 1
   for (const tier of ladder) {
-    if (index < tier.times) return tier.baseMs + (tier.stepMs ?? 0) * index
+    if (index < tier.times) {
+      const delay = tier.baseMs + (tier.stepMs ?? 0) * index
+      return tier.capMs === undefined ? delay : Math.min(delay, tier.capMs)
+    }
     index -= tier.times
   }
   return undefined

@@ -37,7 +37,7 @@ trim、去重、丢空；`keys` 先于 `apiKey`；模型自身 key 为空才用 
 重试在插件内完成（自建请求重发），不受 OpenCode 原生 ~11 次上限约束；原生 retry 一律否决。
 配置：`{maxAttempts=12, baseMs=1000, factor=1.6, capMs=120000, retryAfter=true, ladder, script}`；退避 `min(capMs, baseMs*factor^(failures-1))`，`delay` 截断到 `0..capMs`
 `retryAfter=false` 忽略服务端 `Retry-After`，`429` 固定按退避等待
-`ladder` 仅作用于 `429`：按总 attempt 逐档取 `baseMs + stepMs*(档内序号-1)`，用尽放弃；优先于 `maxAttempts`/退避。示例 `[{times:1,baseMs:0},{times:5,baseMs:500},{times:5,baseMs:500,stepMs:500},{times:15,baseMs:500,stepMs:500}]` = 1 次立即 + 5 次 0.5s + 5 次 0.5s×n + 15 次 0.5s×n（共 26 次）
+`ladder` 仅作用于 `429`：按总 attempt 逐档取 `min(capMs, baseMs + stepMs*(档内序号-1))`，用尽放弃；优先于 `maxAttempts`/退避。示例 `[{times:1,baseMs:0},{times:5,baseMs:500},{times:5,baseMs:500,stepMs:500},{times:15,baseMs:500,stepMs:500}]` = 1 次立即 + 5 次 0.5s + 5 次 0.5s×n + 15 次 0.5s×n（共 26 次）
 `script(ctx)` → `{retry, delay?, rotate?, isolate?, coolMs?}`：`rotate` 换下一可用 key，`isolate` 永久隔离，`coolMs` 冷却当前 key
 `ctx`: `{sessionID, providerID, modelID, attempt, failures, status?, type?, message?, retryAfterMs?, key?, keyIndex?, pool[]}`，`pool[]` 项 `{key, index, isolated, cooldownMs}`
 默认策略：`400/404/422` 及 `provider.invalid-request` 放弃；`401/403` isolate+rotate；`429` 尊重 `Retry-After`(`retryAfterMs`) 否则退避+rotate+cool；`5xx` 退避+rotate+cool；transport 错误原 key 重试；其余退避

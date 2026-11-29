@@ -215,7 +215,10 @@ function ladderOf(raw: unknown): LadderTier[] | undefined {
     const times = isRecord(entry) ? intAtLeast(entry.times, 1) : undefined
     const baseMs = isRecord(entry) ? intAtLeast(entry.baseMs, 0) : undefined
     const stepMs = isRecord(entry) && entry.stepMs !== undefined ? intAtLeast(entry.stepMs, 0) : undefined
-    const stepOk = !isRecord(entry) || entry.stepMs === undefined || stepMs !== undefined
+    const capMs = isRecord(entry) && entry.capMs !== undefined ? intAtLeast(entry.capMs, 0) : undefined
+    const stepOk =
+      (!isRecord(entry) || entry.stepMs === undefined || stepMs !== undefined) &&
+      (!isRecord(entry) || entry.capMs === undefined || capMs !== undefined)
 
     if (times === undefined || baseMs === undefined || !stepOk) {
       log(`retry.ladder[${index}] needs positive integer times and non-negative integer baseMs/stepMs; dropped`)
@@ -224,6 +227,7 @@ function ladderOf(raw: unknown): LadderTier[] | undefined {
 
     const tier: LadderTier = { times, baseMs }
     if (stepMs !== undefined) tier.stepMs = stepMs
+    if (capMs !== undefined) tier.capMs = capMs
     tiers.push(tier)
   })
 

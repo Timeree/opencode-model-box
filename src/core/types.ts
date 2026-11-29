@@ -64,6 +64,7 @@ export interface LadderTier {
   times: number
   baseMs: number
   stepMs?: number
+  capMs?: number
 }
 
 export interface RetryConfig {
