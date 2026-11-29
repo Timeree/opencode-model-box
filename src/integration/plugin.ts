@@ -117,6 +117,7 @@ export class Box {
   private readonly seeds = new Map<string, Seed>()
   private readonly failures = new Map<string, number>()
   private readonly sealed = new WeakSet<Response>()
+  private readonly queuedAt = new Map<string, number>()
   private readonly env: NodeJS.ProcessEnv
   private chain: Promise<void> = Promise.resolve()
 
@@ -166,6 +167,10 @@ export class Box {
   httpRequest = async (event: SessionHttpRequest): Promise<void> => {
     const runtime = this.runtimes.get(event.model.id)
     if (runtime === undefined) return
+
+    const id = `${roundKey(event.sessionID, event.model.id)}\u0000${event.kind}`
+    const started = this.timing.now?.() ?? Date.now()
+    this.queuedAt.set(id, started)
 
     let leased = false
     if (event.kind === "primary") {
@@ -247,6 +252,7 @@ export class Box {
 
     let response = event.response
     let failures = this.failures.get(counter) ?? 0
+    let elapsed = 0
     let delivered = false
 
     const deliver = (result: Response): void => {
@@ -265,10 +271,12 @@ export class Box {
             this.seeds.delete(id)
           }
           this.failures.delete(counter)
+          elapsed = now() - (this.queuedAt.get(counter) ?? now())
           deliver(response)
           return
         }
         if (!handled(status)) {
+          elapsed = now() - (this.queuedAt.get(counter) ?? now())
           deliver(response)
           return
         }
@@ -308,6 +316,7 @@ export class Box {
           this.failures.delete(counter)
           if (primary) this.rounds.delete(id)
           log(`${summary} → give up`)
+          elapsed = now() - (this.queuedAt.get(counter) ?? now())
           deliver(this.exhausted(status, failures, response))
           return
         }
@@ -323,6 +332,7 @@ export class Box {
 
         const seed = this.seeds.get(counter)
         if (seed === undefined) {
+          elapsed = now() - (this.queuedAt.get(counter) ?? now())
           deliver(response)
           return
         }
@@ -337,13 +347,15 @@ export class Box {
           this.failures.delete(counter)
           if (primary) this.rounds.delete(id)
           log(`${summary} → refetch failed: ${describe(error)}`)
+          elapsed = now() - (this.queuedAt.get(counter) ?? now())
           deliver(this.exhausted(response.status, failures, response))
           return
         }
       }
     } finally {
+      this.queuedAt.delete(counter)
       if (!delivered && primary) runtime.gate.release()
-      trace(event.model.id, failures, this.env)
+      trace(event.model.id, failures, elapsed, this.env)
     }
   }
 
