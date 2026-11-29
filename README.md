@@ -69,7 +69,7 @@ export default {
 | `cost` | `[{ input, output, cache:{read,write}, tier? }]`（美元/百万 token）或单个对象 |
 | `capability` | `{ tools, input, output, temperature, reasoning }` |
 | `variants` / `compatibility` / `status` / `package` / `enabled` | 透传到模型列表 |
-| `queue` | `{ limit, pauseMs, intervalMs, order, concurrency }`，默认 `100 / 5000 / 500 / fifo / 1`；`concurrency` 控制同模型并发 |
+| `queue` | `{ limit, pauseMs, intervalMs, order, concurrency }`，默认 `100 / 5000 / 500 / fifo / 1`；`concurrency` 控制同模型并发；响应头到达即释放槽位，流式输出不占位 |
 | `retry` | 该模型的重试配置对象或脚本；对象与全局浅合并（`ladder` 等可逐模型覆盖） |
 
 ### retry
@@ -105,7 +105,7 @@ request(ctx) {
 2. `http.request`：队列放行 → URL 改写 → 写入 key → 执行 `request` 脚本
 3. `http.response`：可重试响应按阶梯自行重发（换 key、429 暂停队列），成功则替换响应
 4. 阶梯用尽时把 429/5xx 改写为 422（`model-box: retries exhausted ...`），避免 OpenCode 再走自己的重试
-5. 队列串行：请求按顺序逐个放行，429 时整条队列暂停 `pauseMs`
+5. 队列串行：按顺序逐个放行，响应头到达即视为请求结束；429 时整条队列暂停 `pauseMs`
 6. 每次调用把 `重试次数 总耗时 q排队 u上游` 追加到 `~/.local/state/opencode/model-box/<月份>/<模型ID>.log`（耗时从入队到响应成功，0.1s 精度）；`MODEL_BOX_LOG=off` 关闭，`MODEL_BOX_LOG=<dir>` 改目录
 7. 配置变更热加载，重建模型/key 池/队列/重试
 

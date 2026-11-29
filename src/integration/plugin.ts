@@ -117,7 +117,6 @@ export class Box {
   /** Pristine copies of each in-flight request body, so a plugin-side retry can resend it. */
   private readonly seeds = new Map<string, Seed>()
   private readonly failures = new Map<string, number>()
-  private readonly sealed = new WeakSet<Response>()
   private readonly queuedAt = new Map<string, number>()
   private readonly startedAt = new Map<string, number>()
   private readonly env: NodeJS.ProcessEnv
@@ -259,8 +258,9 @@ export class Box {
     let delivered = false
 
     const deliver = (result: Response): void => {
-      event.response = primary ? this.lease(runtime, result) : result
+      event.response = result
       delivered = true
+      if (primary) runtime.gate.release()
     }
 
     try {
@@ -380,51 +380,7 @@ export class Box {
       }),
       { status: 422, headers: { "content-type": "application/json" } },
     )
-    this.sealed.add(response)
     return response
-  }
-
-  /** Holds the queue slot until the response body is consumed or cancelled. */
-  private lease(runtime: Runtime, response: Response): Response {
-    if (this.sealed.has(response) || response.body === null) {
-      runtime.gate.release()
-      return response
-    }
-
-    const reader = response.body.getReader()
-    let released = false
-    const done = (): void => {
-      if (released) return
-      released = true
-      runtime.gate.release()
-    }
-
-    const stream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          const step = await reader.read()
-          if (step.done) {
-            done()
-            controller.close()
-            return
-          }
-          controller.enqueue(step.value)
-        } catch (error) {
-          done()
-          controller.error(error)
-        }
-      },
-      cancel(reason) {
-        done()
-        return reader.cancel(reason)
-      },
-    })
-
-    return new Response(stream, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    })
   }
 
   retry = (event: SessionRetry): void => {
