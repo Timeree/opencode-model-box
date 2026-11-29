@@ -3,6 +3,7 @@ export const QUEUE = {
   pauseMs: 5_000,
   intervalMs: 500,
   order: "fifo",
+  concurrency: 1,
 } as const
 
 const HOLD_MS = 2 * 60_000
@@ -16,6 +17,7 @@ export interface GateOptions {
   pauseMs?: number
   intervalMs?: number
   order?: GateOrder
+  concurrency?: number
   holdMs?: number
   now?: () => number
   sleep?: Sleep
@@ -83,6 +85,7 @@ export class Gate {
   readonly pauseMs: number
   readonly intervalMs: number
   readonly order: GateOrder
+  readonly concurrency: number
   readonly holdMs: number
 
   private readonly queue: Waiter[] = []
@@ -92,7 +95,7 @@ export class Gate {
   private readonly stop = new AbortController()
   private nextRelease = 0
   private pausedUntil = 0
-  private busy = false
+  private active = 0
   private hold?: ReturnType<typeof setTimeout>
   private serving = false
   private scheduled = false
@@ -104,6 +107,7 @@ export class Gate {
     this.pauseMs = options.pauseMs ?? QUEUE.pauseMs
     this.intervalMs = options.intervalMs ?? QUEUE.intervalMs
     this.order = options.order ?? QUEUE.order
+    this.concurrency = Math.max(1, options.concurrency ?? QUEUE.concurrency)
     this.holdMs = options.holdMs ?? HOLD_MS
     this.now = options.now ?? Date.now
     this.sleep = options.sleep ?? sleep
@@ -145,10 +149,12 @@ export class Gate {
 
   /** Frees the in-flight slot and lets the next waiter through. Safe to call once per acquire. */
   release(): void {
-    if (!this.busy) return
-    if (this.hold !== undefined) clearTimeout(this.hold)
-    this.hold = undefined
-    this.busy = false
+    if (this.active === 0) return
+    this.active -= 1
+    if (this.active === 0 && this.hold !== undefined) {
+      clearTimeout(this.hold)
+      this.hold = undefined
+    }
     this.schedule()
   }
 
@@ -164,7 +170,7 @@ export class Gate {
       pending: this.queue.length,
       pausedMs: Math.max(0, this.pausedUntil - now),
       nextReleaseMs: Math.max(0, this.nextRelease - now),
-      active: this.busy ? 1 : 0,
+      active: this.active,
     }
   }
 
@@ -195,11 +201,11 @@ export class Gate {
   }
 
   private async run(): Promise<void> {
-    if (this.serving || this.closed || this.busy) return
+    if (this.serving || this.closed) return
     this.serving = true
 
     try {
-      while (!this.closed && !this.busy && this.queue.length > 0) {
+      while (!this.closed && this.active < this.concurrency && this.queue.length > 0) {
         const now = this.now()
         const wait = Math.max(this.nextRelease, this.pausedUntil) - now
         if (wait > 0) {
@@ -209,10 +215,15 @@ export class Gate {
 
         const waiter = this.take()
         if (waiter === undefined) break
-        this.busy = true
+        this.active += 1
         this.nextRelease = now + this.intervalMs
-        this.hold = setTimeout(() => this.release(), this.holdMs)
-        this.hold.unref?.()
+        if (this.hold === undefined) {
+          this.hold = setTimeout(() => {
+            this.hold = undefined
+            while (this.active > 0) this.release()
+          }, this.holdMs)
+          this.hold.unref?.()
+        }
         waiter.resolve(now)
       }
     } catch (error) {

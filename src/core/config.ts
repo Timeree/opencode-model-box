@@ -167,11 +167,11 @@ export async function loadConfig(
   return undefined
 }
 
-const QUEUE_FIELDS = ["limit", "pauseMs", "intervalMs"] as const
+const QUEUE_FIELDS = ["limit", "pauseMs", "intervalMs", "concurrency"] as const
 
 function queueInt(value: unknown, field: string, where: string): number | undefined {
   if (value === undefined) return undefined
-  const min = field === "limit" ? 1 : 0
+  const min = field === "limit" || field === "concurrency" ? 1 : 0
   if (typeof value === "number" && Number.isInteger(value) && value >= min) return value
   const rule = min === 1 ? "a positive integer" : "a non-negative integer"
   log(`${where}queue.${field} must be ${rule}; ignored`)

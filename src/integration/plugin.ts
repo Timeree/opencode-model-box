@@ -83,7 +83,8 @@ function sameQueue(a: QueueOptions, b: QueueOptions): boolean {
     a.limit === b.limit &&
     a.pauseMs === b.pauseMs &&
     a.intervalMs === b.intervalMs &&
-    a.order === b.order
+    a.order === b.order &&
+    a.concurrency === b.concurrency
   )
 }
 

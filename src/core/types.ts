@@ -7,6 +7,7 @@ export interface QueueSpec {
   pauseMs?: number
   intervalMs?: number
   order?: QueueOrder
+  concurrency?: number
 }
 
 export type QueueOptions = Required<QueueSpec>

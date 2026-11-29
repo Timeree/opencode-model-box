@@ -69,7 +69,7 @@ export default {
 | `cost` | `[{ input, output, cache:{read,write}, tier? }]`（美元/百万 token）或单个对象 |
 | `capability` | `{ tools, input, output, temperature, reasoning }` |
 | `variants` / `compatibility` / `status` / `package` / `enabled` | 透传到模型列表 |
-| `queue` | `{ limit, pauseMs, intervalMs, order }`，默认 `100 / 5000 / 500 / fifo`；每模型串行，一次只跑一个请求 |
+| `queue` | `{ limit, pauseMs, intervalMs, order, concurrency }`，默认 `100 / 5000 / 500 / fifo / 1`；`concurrency` 控制同模型并发 |
 | `retry` | 该模型的重试配置对象或脚本；对象与全局浅合并（`ladder` 等可逐模型覆盖） |
 
 ### retry
