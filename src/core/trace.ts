@@ -11,11 +11,12 @@ export function traceDir(env: Record<string, string | undefined> = process.env):
   return path.join(state, "opencode", "model-box")
 }
 
-/** Appends retry count and elapsed seconds for one model call to `<month>/<modelID>.log`. */
+/** Appends retry count, elapsed seconds, queue wait and upstream time to `<month>/<modelID>.log`. */
 export function trace(
   modelID: string,
   retries: number,
   elapsedMs: number,
+  waitMs: number,
   env: Record<string, string | undefined> = process.env,
 ): void {
   const dir = traceDir(env)
@@ -25,7 +26,10 @@ export function trace(
   const file = path.join(dir, month, `${modelID}.log`)
   try {
     mkdirSync(path.dirname(file), { recursive: true })
-    appendFileSync(file, `${retries} ${(Math.max(0, elapsedMs) / 1000).toFixed(1)}s\n`)
+    const total = (Math.max(0, elapsedMs) / 1000).toFixed(1)
+    const wait = (Math.max(0, waitMs) / 1000).toFixed(1)
+    const upstream = (Math.max(0, elapsedMs - waitMs) / 1000).toFixed(1)
+    appendFileSync(file, `${retries} ${total}s q${wait}s u${upstream}s\n`)
   } catch {
     // 日志失败不影响请求
   }
