@@ -192,6 +192,11 @@ function queueOf(raw: unknown, modelID?: string): QueueSpec {
     if (value !== undefined) spec[field] = value
   }
 
+  if (raw.enabled !== undefined) {
+    if (typeof raw.enabled === "boolean") spec.enabled = raw.enabled
+    else log(`${where}queue.enabled must be a boolean; ignored`)
+  }
+
   if (raw.order !== undefined) {
     if (raw.order === "fifo" || raw.order === "random") spec.order = raw.order
     else log(`${where}queue.order must be "fifo" or "random"; ignored`)

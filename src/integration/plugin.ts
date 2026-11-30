@@ -80,6 +80,7 @@ function ownKeys(model: ResolvedModel): boolean {
 
 function sameQueue(a: QueueOptions, b: QueueOptions): boolean {
   return (
+    a.enabled === b.enabled &&
     a.limit === b.limit &&
     a.pauseMs === b.pauseMs &&
     a.intervalMs === b.intervalMs &&
@@ -119,6 +120,7 @@ export class Box {
   private readonly failures = new Map<string, number>()
   private readonly queuedAt = new Map<string, number>()
   private readonly startedAt = new Map<string, number>()
+  private readonly slots = new Set<string>()
   private readonly env: NodeJS.ProcessEnv
   private chain: Promise<void> = Promise.resolve()
 
@@ -174,10 +176,11 @@ export class Box {
     this.queuedAt.set(id, started)
 
     let leased = false
-    if (event.kind === "primary") {
+    if (event.kind === "primary" && runtime.model.queue.enabled) {
       try {
         await runtime.gate.acquire()
         this.startedAt.set(id, this.timing.now?.() ?? Date.now())
+        this.slots.add(id)
         leased = true
       } catch (error) {
         if (error instanceof QueueFullError) {
@@ -224,9 +227,14 @@ export class Box {
       trimSeeds(this.seeds)
     }
     } catch (error) {
-      if (leased) runtime.gate.release()
+      if (leased) this.releaseSlot(id, runtime)
       throw error
     }
+  }
+
+  private releaseSlot(counter: string, runtime: Runtime): void {
+    if (!this.slots.delete(counter)) return
+    runtime.gate.release()
   }
 
   /**
@@ -260,10 +268,12 @@ export class Box {
     const deliver = (result: Response): void => {
       event.response = result
       delivered = true
-      if (primary) runtime.gate.release()
     }
 
     try {
+      // Headers are the end of the call for queue purposes: free the slot now, retries included.
+      if (primary) this.releaseSlot(counter, runtime)
+
       for (;;) {
         round.lastAt = now()
         const status = response.status
@@ -283,7 +293,7 @@ export class Box {
           deliver(response)
           return
         }
-        if (status === 429) runtime.gate.pause()
+        if (status === 429 && runtime.model.queue.enabled) runtime.gate.pause()
 
         failures += 1
         this.failures.set(counter, failures)
@@ -359,7 +369,7 @@ export class Box {
       const wait = (this.startedAt.get(counter) ?? this.queuedAt.get(counter) ?? 0) - (this.queuedAt.get(counter) ?? 0)
       this.queuedAt.delete(counter)
       this.startedAt.delete(counter)
-      if (!delivered && primary) runtime.gate.release()
+      this.releaseSlot(counter, runtime)
       trace(event.model.id, failures, elapsed, wait, this.env)
     }
   }

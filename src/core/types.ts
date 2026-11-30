@@ -3,6 +3,7 @@ export type KeySource = string | readonly KeySource[] | (() => KeySource | Promi
 export type QueueOrder = "fifo" | "random"
 
 export interface QueueSpec {
+  enabled?: boolean
   limit?: number
   pauseMs?: number
   intervalMs?: number

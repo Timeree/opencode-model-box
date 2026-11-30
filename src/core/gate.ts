@@ -1,4 +1,5 @@
 export const QUEUE = {
+  enabled: true,
   limit: 100,
   pauseMs: 5_000,
   intervalMs: 500,

@@ -69,7 +69,7 @@ export default {
 | `cost` | `[{ input, output, cache:{read,write}, tier? }]`（美元/百万 token）或单个对象 |
 | `capability` | `{ tools, input, output, temperature, reasoning }` |
 | `variants` / `compatibility` / `status` / `package` / `enabled` | 透传到模型列表 |
-| `queue` | `{ limit, pauseMs, intervalMs, order, concurrency }`，默认 `100 / 5000 / 500 / fifo / 1`；`concurrency` 控制同模型并发；响应头到达即释放槽位，流式输出不占位 |
+| `queue` | `{ enabled, limit, pauseMs, intervalMs, order, concurrency }`，默认 `true / 100 / 5000 / 500 / fifo / 1`；`enabled: false` 表示该模型不入队、每个请求独立处理；响应头（返回码）到达即出队，重试与流式输出都不占槽位 |
 | `retry` | 该模型的重试配置对象或脚本；对象与全局浅合并（`ladder` 等可逐模型覆盖） |
 
 ### retry
