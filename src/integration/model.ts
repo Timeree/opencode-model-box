@@ -138,6 +138,25 @@ export function buildVariants(raw: unknown, modelID: string): VariantInfo[] {
   return result
 }
 
+/**
+ * Turns the v2 `capabilities.reasoning` shape into variants. OpenCode builds these itself for
+ * models from opencode.json, but plugin-added models only get the ones we spell out, so map the
+ * effort levels to the openai-compatible `reasoningEffort` setting here.
+ */
+function reasoningVariants(raw: unknown): VariantInfo[] {
+  if (!isRecord(raw) || raw.supported !== true) return []
+  const result: VariantInfo[] = []
+  if (raw.toggle === true) result.push({ id: "none", settings: { reasoningEffort: "none" } })
+  if (Array.isArray(raw.effort)) {
+    for (const level of raw.effort) {
+      if (typeof level !== "string" || level.length === 0 || level === "default") continue
+      if (result.some((variant) => variant.id === level)) continue
+      result.push({ id: level, settings: { reasoningEffort: level } })
+    }
+  }
+  return result
+}
+
 export function buildCompatibility(raw: unknown, modelID: string): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined
   if (!isRecord(raw)) {
@@ -163,13 +182,20 @@ export function buildModelInfo(model: ResolvedModel, providerID = ""): ModelInfo
   if (typeof cap.temperature === "boolean") capabilities.temperature = cap.temperature
   if (cap.reasoning !== undefined) capabilities.reasoning = cap.reasoning
 
+  const variants = reasoningVariants(cap.reasoning)
+  for (const variant of buildVariants(spec.variants, spec.id)) {
+    const index = variants.findIndex((entry) => entry.id === variant.id)
+    if (index >= 0) variants[index] = variant
+    else variants.push(variant)
+  }
+
   const info: Record<string, unknown> = {
     id: spec.id,
     modelID: spec.model ?? spec.id,
     providerID,
     name: spec.name ?? spec.id,
     capabilities,
-    variants: buildVariants(spec.variants, spec.id),
+    variants,
     time: { released: 0 },
     cost: buildCost(spec.cost, spec.id),
     status: spec.status ?? "active",
