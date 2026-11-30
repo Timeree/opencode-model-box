@@ -7,6 +7,12 @@ export type ProviderInfo = Added["info"]
 export type ModelInfo = Added["models"][number]
 
 export const DEFAULT_PACKAGE = "@opencode/ai/providers/openai-compatible"
+/**
+ * OpenCode resolves provider credentials before the http.request hook can inject a pooled key and
+ * otherwise fails intermittently with "Authorization Not Found". A placeholder satisfies that
+ * lookup; the hook overwrites the header with the real key on every request.
+ */
+const PLACEHOLDER_KEY = "model-box"
 const DEFAULT_CAPABILITIES = { input: ["text"], output: ["text"] } as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -55,7 +61,9 @@ export function buildProviderInfo(config: NormalizedConfig): ProviderInfo {
 
   // Route init needs a baseURL before session hooks run; other models are URL-rewritten per request.
   const baseURL = providerBaseURL(config)
-  if (baseURL !== undefined) info.settings = { baseURL }
+  const settings: Record<string, unknown> = { apiKey: PLACEHOLDER_KEY }
+  if (baseURL !== undefined) settings.baseURL = baseURL
+  info.settings = settings
 
   return info as unknown as ProviderInfo
 }
