@@ -109,3 +109,22 @@ export function merge(configs: BoxConfig[]): BoxConfig {
 
   return merged
 }
+
+/**
+ * Splits discovered configs by their provider id so one plugin instance can register several
+ * providers. Missing ids fall back to the default `model-box`, and order is preserved.
+ */
+export function groupByProvider(configs: BoxConfig[]): Map<string, BoxConfig[]> {
+  const groups = new Map<string, BoxConfig[]>()
+  for (const config of configs) {
+    const raw = config.provider
+    const id =
+      raw !== undefined && typeof raw === "object" && typeof raw.id === "string" && raw.id.length > 0
+        ? raw.id
+        : "model-box"
+    const list = groups.get(id)
+    if (list === undefined) groups.set(id, [config])
+    else list.push(config)
+  }
+  return groups
+}

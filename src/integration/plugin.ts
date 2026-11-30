@@ -7,7 +7,7 @@ import type {
   SessionRetry,
 } from "@opencode/plugin/promise/session"
 import { mask, normalize } from "../core/config.ts"
-import { dirPath, discover, merge } from "../core/discover.ts"
+import { dirPath, discover, groupByProvider, merge } from "../core/discover.ts"
 import { Gate, QueueFullError, sleep, type GateOptions } from "../core/gate.ts"
 import { captureShapes, writeKey } from "../core/headers.ts"
 import { applyDiscoveredLimits, type LimitsFetch } from "../core/limits.ts"
@@ -576,55 +576,98 @@ export interface SetupOptions {
 export async function setup(ctx: Context, options: SetupOptions = {}): Promise<Cleanup> {
   const env = options.env ?? process.env
   const dir = options.dir ?? dirPath(env)
-  const configs = await discover(dir)
-  const normalized = await normalize(merge(configs), env)
-  await applyDiscoveredLimits(normalized, { fetch: options.limitsFetch, signal: options.signal })
-  const registrations: Registration[] = []
   const skill = loadSkill(options.skillPaths)
-  registrations.push(await installSkill(ctx, skill))
+  const registrations: Registration[] = [await installSkill(ctx, skill)]
 
-  let box: Box | undefined
+  const boxes = new Map<string, Box>()
+  const hookGroups = new Map<string, Registration[]>()
   let watcher: Watcher | undefined
-  const { id: providerID, activation } = normalized.provider
 
-  if (activation !== "disabled") {
-    box = new Box(normalized, env, options.stateFile, options.timing)
-    registrations.push(
-      await ctx.provider.transform((editor) => {
-        if (box === undefined) return
-        if (editor.get(providerID) !== undefined) editor.remove(providerID)
-        const active = box.normalized
-        if (active.provider.activation === "disabled" || active.models.size === 0) return
-        editor.add({ info: buildProviderInfo(active), models: buildModels(active) })
-      }),
-    )
-    registrations.push(await ctx.session.hook("model.request", box.modelRequest, { providerID }))
-    registrations.push(await ctx.session.hook("http.request", box.httpRequest, { providerID }))
-    registrations.push(await ctx.session.hook("http.response", box.httpResponse, { providerID }))
-    registrations.push(await ctx.session.hook("retry", box.retry, { providerID }))
-    log(`provider ${providerID}: ${normalized.models.size} model(s); skill ${skillSummary(skill)}`)
-
-    if (options.watch !== false) {
-      watcher = watchConfig(
-        dir,
-        async () => {
-          const next = await normalize(merge(await discover(dir, { strict: true })), env)
-          await applyDiscoveredLimits(next, { fetch: options.limitsFetch, signal: options.signal })
-          await box!.update(next)
-          await ctx.provider.reload()
-          await ctx.model.reload()
-          log(`config reloaded: ${next.models.size} model(s)`)
-        },
-        { delayMs: options.delayMs, watchImpl: options.watchImpl, delay: options.watchDelay },
-      )
+  /** Groups configs per provider, then normalizes and size-probes each group. */
+  const load = async (strict: boolean): Promise<Map<string, NormalizedConfig>> => {
+    const configs = await discover(dir, { strict })
+    const next = new Map<string, NormalizedConfig>()
+    for (const [providerID, group] of groupByProvider(configs)) {
+      const normalized = await normalize(merge(group), env)
+      await applyDiscoveredLimits(normalized, { fetch: options.limitsFetch, signal: options.signal })
+      if (normalized.provider.activation === "disabled" || normalized.models.size === 0) continue
+      next.set(providerID, normalized)
     }
-  } else {
-    log(`no models injected (provider disabled); skill ${skillSummary(skill)}`)
+    return next
+  }
+
+  const registerHooks = async (box: Box, providerID: string): Promise<Registration[]> => [
+    await ctx.session.hook("model.request", box.modelRequest, { providerID }),
+    await ctx.session.hook("http.request", box.httpRequest, { providerID }),
+    await ctx.session.hook("http.response", box.httpResponse, { providerID }),
+    await ctx.session.hook("retry", box.retry, { providerID }),
+  ]
+
+  const sync = async (next: Map<string, NormalizedConfig>): Promise<void> => {
+    for (const [providerID, box] of [...boxes]) {
+      if (next.has(providerID)) continue
+      box.dispose()
+      boxes.delete(providerID)
+      for (const registration of hookGroups.get(providerID) ?? []) {
+        await registration.dispose().catch(() => {})
+      }
+      hookGroups.delete(providerID)
+    }
+
+    for (const [providerID, normalized] of next) {
+      const existing = boxes.get(providerID)
+      if (existing !== undefined) {
+        await existing.update(normalized)
+        continue
+      }
+      const box = new Box(normalized, env, options.stateFile, options.timing)
+      boxes.set(providerID, box)
+      hookGroups.set(providerID, await registerHooks(box, providerID))
+      log(`provider ${providerID}: ${normalized.models.size} model(s)`)
+    }
+  }
+
+  await sync(await load(false))
+
+  const known = new Set<string>()
+  registrations.push(
+    await ctx.provider.transform((editor) => {
+      const active = new Set(boxes.keys())
+      for (const providerID of known) {
+        if (!active.has(providerID) && editor.get(providerID) !== undefined) editor.remove(providerID)
+      }
+      for (const [providerID, box] of boxes) {
+        if (editor.get(providerID) !== undefined) editor.remove(providerID)
+        editor.add({ info: buildProviderInfo(box.normalized), models: buildModels(box.normalized) })
+      }
+      known.clear()
+      for (const providerID of active) known.add(providerID)
+    }),
+  )
+
+  log(`providers: ${boxes.size}; skill ${skillSummary(skill)}`)
+
+  if (options.watch !== false) {
+    watcher = watchConfig(
+      dir,
+      async () => {
+        const next = await load(true)
+        await sync(next)
+        await ctx.provider.reload()
+        await ctx.model.reload()
+        const models = [...next.values()].reduce((total, config) => total + config.models.size, 0)
+        log(`config reloaded: ${next.size} provider(s), ${models} model(s)`)
+      },
+      { delayMs: options.delayMs, watchImpl: options.watchImpl, delay: options.watchDelay },
+    )
   }
 
   return async () => {
     watcher?.close()
     for (const registration of registrations.reverse()) await registration.dispose().catch(() => {})
-    box?.dispose()
+    for (const group of hookGroups.values()) {
+      for (const registration of group) await registration.dispose().catch(() => {})
+    }
+    for (const box of boxes.values()) box.dispose()
   }
 }

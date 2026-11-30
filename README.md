@@ -50,7 +50,7 @@ export default {
 
 | 字段 | 说明 |
 |---|---|
-| `provider` | `{ id, name, package, activation }`，默认 `model-box / ModelBox / @opencode/ai/providers/openai-compatible / enabled` |
+| `provider` | `{ id, name, package, activation }`，默认 `model-box / ModelBox / @opencode/ai/providers/openai-compatible / enabled`；每个配置文件按自己的 provider.id 注册为独立供应商 |
 | `models` | 必填，模型数组 |
 | `pools` | 命名 key 池 `{ name: { keys } }` |
 | `retry` | 全局重试配置，见下 |
@@ -62,7 +62,7 @@ export default {
 | 字段 | 说明 |
 |---|---|
 | `id` / `name` / `model` | 对外 ID / 显示名 / 上游 ID |
-| `baseURL` | 上游地址；不同 baseURL 的模型共用 provider，按请求改写 URL |
+| `baseURL` | 上游地址；同一 provider 内可按模型改写 URL，不同上游建议拆到不同配置文件/供应商 |
 | `keys` / `apiKey` / `pool` | key 来源，数组、`env:VAR`、`${VAR}`、函数均可，自动去重 |
 | `headers` / `body` | 附加头与请求体字段 |
 | `limit` | `{ context, input?, output }`；未填时启动会请求 `/models` 自动补齐 |
