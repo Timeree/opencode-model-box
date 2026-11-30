@@ -62,12 +62,13 @@ export default {
 | 字段 | 说明 |
 |---|---|
 | `id` / `name` / `model` | 对外 ID / 显示名 / 上游 ID |
+| `type` | 模型类型，默认 `chat`；图片生成用 `image`，并给模型加 `package: "@opencode/ai/providers/openai-compatible/images"` |
 | `baseURL` | 上游地址；同一 provider 内可按模型改写 URL，不同上游建议拆到不同配置文件/供应商 |
 | `keys` / `apiKey` / `pool` | key 来源，数组、`env:VAR`、`${VAR}`、函数均可，自动去重 |
 | `headers` / `body` | 附加头与请求体字段 |
 | `limit` | `{ context, input?, output }`；未填时启动会请求 `/models` 自动补齐 |
 | `cost` | `[{ input, output, cache:{read,write}, tier? }]`（美元/百万 token）或单个对象 |
-| `capability` | `{ tools, input, output, temperature, reasoning }` |
+| `capability` | `{ tools, input, output, temperature, reasoning }`；`reasoning: { supported: true, toggle?: true, effort?: ["low","medium","high"] }` 会生成对应思考强度变体（选择时用 `#low` 等） |
 | `variants` / `compatibility` / `status` / `package` / `enabled` | 透传到模型列表 |
 | `queue` | `{ enabled, limit, pauseMs, intervalMs, order, concurrency }`，默认 `true / 100 / 5000 / 500 / fifo / 1`；`enabled: false` 表示该模型不入队、每个请求独立处理；响应头（返回码）到达即出队，重试与流式输出都不占槽位 |
 | `retry` | 该模型的重试配置对象或脚本；对象与全局浅合并（`ladder` 等可逐模型覆盖） |
