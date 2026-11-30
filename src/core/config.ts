@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises"
+import { access, copyFile, readFile, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -109,6 +109,34 @@ async function exists(file: string): Promise<boolean> {
 
 let moduleLoads = 0
 
+async function importModule(url: string): Promise<unknown> {
+  const module = await import(url)
+  return module.default ?? module
+}
+
+/**
+ * Loads one script through an ephemeral copy in the same directory. Bun keys its module cache by
+ * resolved path and ignores the query string, so re-importing an edited file in place keeps
+ * returning the first evaluation; a fresh file name sidesteps that. The copy is dot-prefixed so
+ * discovery and the watcher skip it, and it stays beside the original so relative imports resolve.
+ */
+async function loadScript(file: string): Promise<unknown> {
+  const resolved = path.resolve(file)
+  const load = ++moduleLoads
+  const temp = path.join(path.dirname(resolved), `.model-box-load-${process.pid}-${load}${path.extname(resolved)}`)
+  try {
+    await copyFile(resolved, temp)
+  } catch {
+    // Directory not writable: fall back to importing in place (query only busts caches that honor it).
+    return importModule(`${pathToFileURL(resolved).href}?load=${load}`)
+  }
+  try {
+    return await importModule(`${pathToFileURL(temp).href}?load=${load}`)
+  } finally {
+    await rm(temp, { force: true }).catch(() => {})
+  }
+}
+
 export async function readConfigFile(file: string): Promise<ConfigFile | undefined> {
   let raw: unknown
 
@@ -127,9 +155,7 @@ export async function readConfigFile(file: string): Promise<ConfigFile | undefin
     }
   } else {
     try {
-      // Query busts the ESM cache so edited scripts reload without restarting OpenCode.
-      const module = await import(`${pathToFileURL(path.resolve(file)).href}?load=${++moduleLoads}`)
-      raw = module.default ?? module
+      raw = await loadScript(file)
     } catch (error) {
       throw new Error(`model-box: cannot load ${file}: ${describe(error)}`)
     }
