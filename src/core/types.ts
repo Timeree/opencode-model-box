@@ -17,6 +17,8 @@ export interface ModelSpec {
   id: string
   name?: string
   model?: string
+  /** OpenCode model type: chat (default), image, video, ... */
+  type?: string
   baseURL?: string
   keys?: KeySource
   apiKey?: KeySource

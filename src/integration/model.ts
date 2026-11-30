@@ -61,7 +61,9 @@ export function buildProviderInfo(config: NormalizedConfig): ProviderInfo {
 
   // Route init needs a baseURL before session hooks run; other models are URL-rewritten per request.
   const baseURL = providerBaseURL(config)
-  const settings: Record<string, unknown> = { apiKey: PLACEHOLDER_KEY }
+  // Image requests do not go through the session hooks, so they need a real credential here.
+  const imageKey = [...config.models.values()].find((model) => model.spec.type === "image")?.keys[0]
+  const settings: Record<string, unknown> = { apiKey: imageKey ?? PLACEHOLDER_KEY }
   if (baseURL !== undefined) settings.baseURL = baseURL
   info.settings = settings
 
@@ -182,10 +184,11 @@ export function buildModelInfo(model: ResolvedModel, providerID = ""): ModelInfo
       ? Math.trunc(spec.limit.input)
       : undefined
 
+  const image = spec.type === "image"
   const capabilities: Record<string, unknown> = {
-    tools: typeof cap.tools === "boolean" ? cap.tools : true,
+    tools: typeof cap.tools === "boolean" ? cap.tools : !image,
     input: strings(cap.input) ?? [...DEFAULT_CAPABILITIES.input],
-    output: strings(cap.output) ?? [...DEFAULT_CAPABILITIES.output],
+    output: strings(cap.output) ?? [...(image ? ["image"] : DEFAULT_CAPABILITIES.output)],
   }
   if (typeof cap.temperature === "boolean") capabilities.temperature = cap.temperature
   if (cap.reasoning !== undefined) capabilities.reasoning = cap.reasoning
@@ -215,6 +218,7 @@ export function buildModelInfo(model: ResolvedModel, providerID = ""): ModelInfo
     },
   }
 
+  if (spec.type !== undefined) info.type = spec.type
   if (spec.package !== undefined) info.package = runtimePackage(spec.package)
   if (spec.headers !== undefined) info.headers = spec.headers
   if (spec.body !== undefined) info.body = spec.body
