@@ -198,7 +198,10 @@ export class Box {
       event.request = rewriteRequest(event.request, this.baseURL, baseURL)
     }
 
-    const key = this.pickKey(event, runtime)
+    const key = await this.keyFor(event, runtime)
+    if (key === undefined && runtime.pool.size > 0) {
+      throw new Error(`model-box: no usable key left for "${event.model.id}"`)
+    }
 
     if (key !== undefined) {
       const headers = event.request.headers
@@ -350,7 +353,7 @@ export class Box {
           return
         }
 
-        const picked = this.pickKey(event as unknown as SessionHttpRequest, runtime)
+        const picked = await this.keyFor(event as unknown as SessionHttpRequest, runtime)
         round = this.rounds.get(id) ?? round
         const next = new Request(seed.url, { method: seed.method, headers: seed.headers, body: seed.body })
         this.applyKey(next, runtime, picked)
@@ -475,6 +478,20 @@ export class Box {
     const round = this.rounds.get(id) ?? createRound()
     round.giveUp = true
     this.rounds.set(id, round)
+  }
+
+  /** Waits out a cooling pool instead of sending a request without a key. */
+  private async keyFor(event: SessionHttpRequest, runtime: Runtime): Promise<string | undefined> {
+    let key = this.pickKey(event, runtime)
+    if (key !== undefined || runtime.pool.size === 0) return key
+
+    const now = this.timing.now?.() ?? Date.now()
+    const wait = runtime.pool.nextReadyMs(now)
+    if (wait === undefined) return undefined
+
+    await (this.timing.sleep ?? sleep)(Math.min(wait, 30_000))
+    key = this.pickKey(event, runtime)
+    return key
   }
 
   private pickKey(event: SessionHttpRequest, runtime: Runtime): string | undefined {

@@ -52,6 +52,19 @@ export class Pool {
     this.until.set(key, Math.max(this.until.get(key) ?? 0, target))
   }
 
+  /** Milliseconds until the soonest usable key: 0 if one is ready, undefined if all are isolated. */
+  nextReadyMs(now = Date.now()): number | undefined {
+    let best: number | undefined
+    for (const key of this.list) {
+      if (this.isolated.has(key)) continue
+      const at = this.until.get(key) ?? 0
+      if (at <= now) return 0
+      const wait = at - now
+      best = best === undefined ? wait : Math.min(best, wait)
+    }
+    return best
+  }
+
   isolate(key: string): void {
     if (this.has(key)) this.isolated.add(key)
   }
