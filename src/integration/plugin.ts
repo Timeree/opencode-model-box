@@ -119,7 +119,6 @@ export class Box {
   private readonly seeds = new Map<string, Seed>()
   private readonly failures = new Map<string, number>()
   private readonly queuedAt = new Map<string, number>()
-  private readonly startedAt = new Map<string, number>()
   private readonly slots = new Set<string>()
   private readonly env: NodeJS.ProcessEnv
   private chain: Promise<void> = Promise.resolve()
@@ -179,7 +178,6 @@ export class Box {
     if (event.kind === "primary" && runtime.model.queue.enabled) {
       try {
         await runtime.gate.acquire()
-        this.startedAt.set(id, this.timing.now?.() ?? Date.now())
         this.slots.add(id)
         leased = true
       } catch (error) {
@@ -369,11 +367,9 @@ export class Box {
         }
       }
     } finally {
-      const wait = (this.startedAt.get(counter) ?? this.queuedAt.get(counter) ?? 0) - (this.queuedAt.get(counter) ?? 0)
       this.queuedAt.delete(counter)
-      this.startedAt.delete(counter)
       this.releaseSlot(counter, runtime)
-      trace(event.model.id, failures, elapsed, wait, this.env)
+      trace(event.model.id, failures, elapsed, this.env)
     }
   }
 
