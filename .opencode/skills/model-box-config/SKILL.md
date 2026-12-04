@@ -1,3 +1,8 @@
+---
+name: model-box-config
+description: 写/改 ~/.config/opencode/model-box 下的模型配置脚本（本仓库插件的自定义模型网关）。新增模型、改重试/队列/并发、配 key 池时使用。
+---
+
 # model-box-config
 id: model-box-config
 scope: model-box 配置脚本

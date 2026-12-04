@@ -32,7 +32,6 @@ import {
   type AttemptMode,
   type Round,
 } from "./retry.ts"
-import { installSkill, loadSkill, skillSummary } from "./skill.ts"
 import { watchConfig, type WatchDelay, type Watcher, type WatchImpl } from "./watch.ts"
 
 type Context = Plugin.Context
@@ -577,7 +576,6 @@ export interface SetupOptions {
   env?: NodeJS.ProcessEnv
   dir?: string
   stateFile?: string
-  skillPaths?: string[]
   timing?: BoxTiming
   watch?: boolean
   delayMs?: number
@@ -590,8 +588,7 @@ export interface SetupOptions {
 export async function setup(ctx: Context, options: SetupOptions = {}): Promise<Cleanup> {
   const env = options.env ?? process.env
   const dir = options.dir ?? dirPath(env)
-  const skill = loadSkill(options.skillPaths)
-  const registrations: Registration[] = [await installSkill(ctx, skill)]
+  const registrations: Registration[] = []
 
   const boxes = new Map<string, Box>()
   const hookGroups = new Map<string, Registration[]>()
@@ -659,7 +656,7 @@ export async function setup(ctx: Context, options: SetupOptions = {}): Promise<C
     }),
   )
 
-  log(`providers: ${boxes.size}; skill ${skillSummary(skill)}`)
+  log(`providers: ${boxes.size}`)
 
   if (options.watch !== false) {
     watcher = watchConfig(

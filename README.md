@@ -8,7 +8,7 @@ OpenCode V2 插件：用脚本维护自己的模型盒子——自定义对外�
 - 重试完全由插件负责（按阶梯重发请求），不受 OpenCode 原生 ~11 次上限约束
 - 每模型有序或随机队列：上限、429 暂停、放行间隔
 - `request` 脚本可改 headers/body 或替换 `Request`
-- 内置 skill `model-box-config`，AI 可自行编写配置
+- skill `model-box-config` 随仓库提供（`.opencode/skills/`），仅本项目中可用，AI 可自行编写配置
 
 ## 安装
 
