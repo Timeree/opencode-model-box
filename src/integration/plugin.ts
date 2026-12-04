@@ -424,8 +424,9 @@ export class Box {
       const poolID = ownKeys(model) ? `model:${model.spec.id}` : model.poolKey
       let pool = pools.get(poolID)
       if (pool === undefined) {
-        pool = this.pools.get(poolID) ?? new Pool(model.keys)
-        pool.replace(model.keys)
+        const order = ownKeys(model) ? undefined : next.pools.get(model.poolKey)?.order
+        pool = this.pools.get(poolID) ?? new Pool(model.keys, { order })
+        pool.replace(model.keys, order)
         pools.set(poolID, pool)
       }
 

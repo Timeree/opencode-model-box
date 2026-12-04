@@ -1,15 +1,24 @@
-import type { KeyState, RetryOutcome } from "./types.ts"
+import type { KeyState, QueueOrder, RetryOutcome } from "./types.ts"
+
+export interface PoolOptions {
+  order?: QueueOrder
+  random?: () => number
+}
 
 export class Pool {
   private list: string[]
+  private order: QueueOrder
+  private readonly random: () => number
   private readonly positions = new Map<string, number>()
   private readonly isolated = new Set<string>()
   private readonly until = new Map<string, number>()
   private cursor = -1
 
-  constructor(keys: string[]) {
+  constructor(keys: string[], options: PoolOptions = {}) {
     this.list = [...new Set(keys)]
     this.list.forEach((key, index) => this.positions.set(key, index))
+    this.order = options.order ?? "fifo"
+    this.random = options.random ?? Math.random
   }
 
   get size(): number {
@@ -31,6 +40,14 @@ export class Pool {
   pick(from?: string, now = Date.now()): string | undefined {
     const total = this.list.length
     if (total === 0) return undefined
+
+    if (this.order === "random") {
+      const ready = this.list.filter((key) => this.ready(key, now))
+      const candidates = from === undefined ? ready : ready.filter((key) => key !== from)
+      const pool = candidates.length > 0 ? candidates : ready
+      if (pool.length === 0) return undefined
+      return pool[Math.floor(this.random() * pool.length)]
+    }
 
     const base = from === undefined ? this.cursor : this.positions.get(from)
     const start = (((base ?? -1) + 1) % total + total) % total
@@ -100,7 +117,7 @@ export class Pool {
   }
 
   /** Swap the key list per new config, keeping isolation/cooldown state of surviving keys. */
-  replace(keys: string[]): void {
+  replace(keys: string[], order?: QueueOrder): void {
     this.list = [...new Set(keys)]
     this.positions.clear()
     this.list.forEach((key, index) => this.positions.set(key, index))
@@ -111,6 +128,7 @@ export class Pool {
       if (!this.positions.has(key)) this.until.delete(key)
     }
     this.cursor = -1
+    if (order !== undefined) this.order = order
   }
 
   isolatedKeys(): string[] {

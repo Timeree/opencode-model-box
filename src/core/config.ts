@@ -321,7 +321,12 @@ export async function normalize(
     if (!isRecord(config.pools)) throw new Error("model-box: config.pools must be an object")
     for (const [name, pool] of Object.entries(config.pools)) {
       if (!isRecord(pool)) throw new Error(`model-box: pool "${name}" must be an object`)
-      pools.set(name, pool as unknown as PoolSpec)
+      const spec = { ...pool } as unknown as PoolSpec
+      if (pool.order !== undefined) {
+        if (pool.order === "fifo" || pool.order === "random") spec.order = pool.order
+        else log(`model-box: pool "${name}" order must be "fifo" or "random"; ignored`)
+      }
+      pools.set(name, spec)
     }
   }
 

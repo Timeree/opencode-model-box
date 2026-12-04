@@ -47,6 +47,8 @@ export interface ModelSpec {
 
 export interface PoolSpec {
   keys: KeySource
+  /** Key selection order: `fifo` (default) round-robins, `random` picks uniformly among ready keys. */
+  order?: QueueOrder
 }
 
 export interface BoxConfig {
